@@ -15,7 +15,7 @@ export class AppController {
 
   constructor(private readonly appService: AppService) {}
 
-  @Get()
+  @Get('health')
   getHello(): string {
     // this.logger.log('GET / request received. Server is running healthy.');
     return 'Communicator Backend (LiveKit + Moodle Future-Proofing) is running!';

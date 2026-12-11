@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="uk">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PortaOne Communicator - LiveKit Demo (Moodle Ready)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/livekit-client/dist/livekit-client.umd.js"></script>
+</head>
+
+<body class="bg-slate-900 text-white min-h-screen flex flex-col items-center justify-between p-6">
+    <header class="w-full max-w-4xl text-center py-4 border-b border-slate-800">
+        <h1 class="text-2xl font-bold bg-gradient-to-r from-blue-400 to-indigo-500 bg-clip-text text-transparent">
+            PortaOne Communicator & LiveKit Demo
+        </h1>
+        <p class="text-slate-400 text-sm mt-1">Архітектура готова для майбутньої інтеграції з LMS Moodle</p>
+    </header>
+    <main class="w-full max-w-4xl flex-1 flex flex-col gap-6 my-6">
+        <div id="setup-card" class="bg-slate-800 p-6 rounded-2xl shadow-xl border border-slate-700 flex flex-col gap-4">
+            <h2 class="text-lg font-semibold text-blue-300">Налаштування підключення до зустрічі</h2>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                    <label class="block text-xs uppercase tracking-wider text-slate-400 mb-1">Бекенд URL</label>
+                    <input type="text" id="backend-url" value="https://communicator-c1tl.onrender.com"
+                        class="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2 text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs uppercase tracking-wider text-slate-400 mb-1">Кімната (Moodle Course
+                        ID)</label>
+                    <input type="text" id="room-name" value="moodle-room-1"
+                        class="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2 text-sm">
+                </div>
+            </div>
+            <div>
+                <label class="block text-xs uppercase tracking-wider text-slate-400 mb-1">Учасник</label>
+                <input type="text" id="username" value="Mentor Anton"
+                    class="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2 text-sm mb-3">
+                <div class="flex gap-2">
+                    <button type="button" onclick="setUser('Mentor Anton', 'Ментор')"
+                        class="px-3 py-1 bg-blue-600 text-xs rounded">Ментор</button>
+                    <button type="button" onclick="setUser('Student Ivan', 'Студент')"
+                        class="px-3 py-1 bg-indigo-600 text-xs rounded">Студент</button>
+                </div>
+            </div>
+            <button id="connect-btn" onclick="connectToRoom()"
+                class="w-full bg-blue-600 hover:bg-blue-500 py-3 rounded-xl font-semibold">Підключитись</button>
+        </div>
+        <div id="call-container" class="hidden flex-1 flex flex-col gap-4">
+            <div class="flex justify-between items-center bg-slate-800 px-4 py-3 rounded-xl border border-slate-700">
+                <div>
+                    <span id="current-room-label" class="text-sm font-medium text-slate-300">Кімната: </span>
+                    <span id="current-user-label"
+                        class="text-xs ml-4 px-2 py-1 bg-blue-900 text-blue-200 rounded"></span>
+                </div>
+                <div class="flex gap-2">
+                    <button onclick="toggleAudio()" id="audio-btn"
+                        class="px-3 py-1.5 bg-slate-700 text-xs rounded-lg">Звук</button>
+                    <button onclick="toggleVideo()" id="video-btn"
+                        class="px-3 py-1.5 bg-slate-700 text-xs rounded-lg">Відео</button>
+                    <button onclick="disconnectRoom()"
+                        class="px-3 py-1.5 bg-red-600 text-xs rounded-lg font-semibold">Вийти</button>
+                </div>
+            </div>
+            <div id="video-grid" class="grid grid-cols-1 md:grid-cols-2 gap-4 flex-1 min-h-[400px]"></div>
+        </div>
+    </main>
+    <footer class="w-full max-w-4xl text-center text-xs text-slate-500 py-2 border-t border-slate-800">
+        PortaOne Communicator Team • LiveKit WebRTC
+    </footer>
+    <script>
+        const LK = window.LivekitClient || window.LiveKit || window.Livekit;
+        if (!LK) {
+            alert("Помилка: Бібліотека LiveKit не завантажилась з CDN. Перевірте інтернет-з'єднання.");
+        }
+        let room = null;
+        function setUser(name, role) {
+            document.getElementById("username").value = name + " (" + role + ")";
+        }
+        async function connectToRoom() {
+            if (!LK) {
+                alert("LiveKit не ініціалізовано!");
+                return;
+            }
+            const backendUrl = document.getElementById("backend-url").value.trim();
+            const roomName = document.getElementById("room-name").value.trim();
+            const username = document.getElementById("username").value.trim();
+            const btn = document.getElementById("connect-btn");
+            btn.disabled = true;
+            btn.textContent = "Підключення...";
+            try {
+                const res = await fetch(backendUrl + "/api/token?room=" + encodeURIComponent(roomName) + "&username=" + encodeURIComponent(username));
+                const data = await res.json();
+                room = new LK.Room();
+                room.on(LK.RoomEvent.TrackSubscribed, (track, pub, participant) => {
+                    appendVideoTrack(track, participant.identity);
+                });
+                await room.connect(data.url, data.token);
+                await room.localParticipant.enableCameraAndMicrophone();
+                document.getElementById("setup-card").classList.add("hidden");
+                document.getElementById("call-container").classList.remove("hidden");
+                document.getElementById("current-room-label").textContent = "Кімната: " + room.name;
+                document.getElementById("current-user-label").textContent = username;
+                for (const pub of room.localParticipant.videoTrackPublications.values()) {
+                    if (pub.track) appendVideoTrack(pub.track, username + " (Ви)");
+                }
+            } catch (err) {
+                alert("Помилка: " + err.message);
+                btn.disabled = false;
+                btn.textContent = "Підключитись";
+            }
+        }
+        function appendVideoTrack(track, identity) {
+            const grid = document.getElementById("video-grid");
+            const id = "participant-" + identity.replace(/[^a-zA-Z0-9]/g, "_");
+            let container = document.getElementById(id);
+            if (!container) {
+                container = document.createElement("div");
+                container.id = id;
+                container.className = "relative bg-slate-800 rounded-xl overflow-hidden border border-slate-700 flex items-center justify-center min-h-[250px] shadow-lg";
+                const label = document.createElement("div");
+                label.className = "absolute bottom-3 left-3 bg-slate-900/80 px-2 py-1 rounded text-xs font-medium z-10";
+                label.textContent = identity;
+                container.appendChild(label);
+                grid.appendChild(container);
+            }
+            const el = track.attach();
+            el.className = "w-full h-full object-cover";
+            container.appendChild(el);
+        }
+        async function toggleAudio() {
+            if (!room) return;
+            const enabled = room.localParticipant.isMicrophoneEnabled;
+            await room.localParticipant.setMicrophoneEnabled(!enabled);
+        }
+        async function toggleVideo() {
+            if (!room) return;
+            const enabled = room.localParticipant.isCameraEnabled;
+            await room.localParticipant.setCameraEnabled(!enabled);
+        }
+        async function disconnectRoom() {
+            if (room) await room.disconnect();
+            window.location.reload();
+        }
+    </script>
+</body>
+
+</html>
