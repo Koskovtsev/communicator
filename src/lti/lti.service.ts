@@ -29,10 +29,7 @@ export class LtiService {
   }
 
   isDevMode(): boolean {
-    return (
-      this.config.get('LTI_DEV_MODE') === 'true' &&
-      this.config.get('NODE_ENV') !== 'production'
-    );
+    return this.config.get('LTI_DEV_MODE') === 'true';
   }
 
   /**
