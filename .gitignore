@@ -1,3 +1,19 @@
-.env
+# залежності та збірка
 node_modules
 dist
+coverage
+
+# секрети: .env ігноруємо, а шаблон .env.example — комітимо
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# файли, які завантажують користувачі в чаті
+public/uploads
+
+# сміття
+*.log
+.DS_Store
+.idea

@@ -8,7 +8,33 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <script>tailwind.config = { darkMode: 'class' }</script>
     <script src="https://cdn.jsdelivr.net/npm/livekit-client/dist/livekit-client.umd.js"></script>
+    <!-- MediaPipe Selfie Segmentation для розмиття та віртуального фону -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/selfie_segmentation.js"
+        crossorigin="anonymous"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        @keyframes floatReaction {
+            0% {
+                opacity: 0;
+                transform: translateY(20px) scale(0.7);
+            }
+            15% {
+                opacity: 1;
+                transform: translateY(0) scale(1.05);
+            }
+            80% {
+                opacity: 1;
+                transform: translateY(-140px) scale(1);
+            }
+            100% {
+                opacity: 0;
+                transform: translateY(-200px) scale(0.9);
+            }
+        }
+        .reaction-bubble {
+            animation: floatReaction 3.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+    </style>
 </head>
 
 <body
@@ -38,65 +64,222 @@
             </div>
         </div>
     </header>
-    <main class="w-full max-w-[1600px] flex-1 flex flex-col gap-6 p-4 md:p-6 my-4">
+
+    <!-- Контейнер для спливаючих реакцій (Google Meet style) -->
+    <div id="floating-reactions-layer"
+        class="fixed bottom-24 left-8 z-50 pointer-events-none flex flex-col-reverse gap-2 items-start"></div>
+
+    <main class="w-full max-w-[1600px] flex-1 flex flex-col items-center justify-center gap-6 p-4 md:p-6 my-4">
+        <!-- Екран входу (Google Meet Lobby) -->
         <div id="setup-card"
-            class="bg-white dark:bg-[#1a222d] p-6 md:p-8 rounded-3xl shadow-xl border border-slate-200 dark:border-slate-800 flex flex-col gap-6">
-            <div class="flex items-center gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
-                <div class="p-2.5 bg-[#f37021]/10 text-[#f37021] rounded-xl"><i class="fa-solid fa-sliders text-lg"></i>
+            class="w-full max-w-4xl bg-white dark:bg-[#1a222d] p-6 md:p-8 rounded-3xl shadow-xl border border-slate-200 dark:border-slate-800 flex flex-col gap-6">
+
+            <!-- Приховані технічні інпути для сумісності з LtiController -->
+            <input type="hidden" id="backend-url">
+            <input type="hidden" id="room-name" value="">
+            <input type="hidden" id="username" value="">
+
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <!-- Ліва частина: Вікно попереднього перегляду камери + ефекти фону (7 колонок) -->
+                <div class="lg:col-span-7 flex flex-col gap-3">
+                    <div
+                        class="relative w-full aspect-video bg-slate-950 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 shadow-inner flex items-center justify-center group">
+                        <video id="raw-camera-video" autoplay muted playsinline class="hidden"></video>
+                        <canvas id="preview-canvas" class="w-full h-full object-cover -scale-x-100"></canvas>
+
+                        <div id="preview-video-off-placeholder"
+                            class="hidden absolute inset-0 bg-slate-900 flex flex-col items-center justify-center gap-3 text-slate-400">
+                            <div
+                                class="w-20 h-20 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center text-2xl font-bold text-[#f37021]">
+                                <i class="fa-solid fa-video-slash"></i>
+                            </div>
+                            <span class="text-xs font-medium">Камеру вимкнено</span>
+                        </div>
+
+                        <!-- Індикатор рівня звуку (VU-метр) -->
+                        <div
+                            class="absolute top-3 left-3 bg-slate-900/75 backdrop-blur-md px-3 py-1.5 rounded-full flex items-center gap-2 border border-slate-700/70">
+                            <i id="preview-mic-indicator-icon"
+                                class="fa-solid fa-microphone text-emerald-400 text-xs"></i>
+                            <div class="flex items-end gap-0.5 h-3">
+                                <span id="mic-bar-1"
+                                    class="w-1 h-1 bg-emerald-400 rounded-full transition-all duration-75"></span>
+                                <span id="mic-bar-2"
+                                    class="w-1 h-1 bg-emerald-400 rounded-full transition-all duration-75"></span>
+                                <span id="mic-bar-3"
+                                    class="w-1 h-1 bg-emerald-400 rounded-full transition-all duration-75"></span>
+                            </div>
+                        </div>
+
+                        <!-- Кнопки керування медіа поверх відео -->
+                        <div class="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-3 z-10">
+                            <button type="button" id="preview-mic-btn" onclick="togglePreviewAudio()"
+                                title="Увімкнути/вимкнути мікрофон"
+                                class="w-12 h-12 rounded-full bg-slate-900/85 hover:bg-slate-800 text-white border border-slate-600/80 flex items-center justify-center text-base transition-all cursor-pointer shadow-lg">
+                                <i id="preview-mic-icon" class="fa-solid fa-microphone"></i>
+                            </button>
+                            <button type="button" id="preview-cam-btn" onclick="togglePreviewVideo()"
+                                title="Увімкнути/вимкнути камеру"
+                                class="w-12 h-12 rounded-full bg-slate-900/85 hover:bg-slate-800 text-white border border-slate-600/80 flex items-center justify-center text-base transition-all cursor-pointer shadow-lg">
+                                <i id="preview-cam-icon" class="fa-solid fa-video"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Панель вибору розмиття та віртуального фону -->
+                    <div
+                        class="bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 flex flex-col gap-2">
+                        <div class="flex items-center justify-between">
+                            <span
+                                class="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                                <i class="fa-solid fa-wand-magic-sparkles text-[#f37021]"></i> Ефекти фону
+                            </span>
+                            <span id="bg-filter-status" class="text-[10px] text-slate-400">Вимкнено</span>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <button type="button" onclick="setBackgroundEffect('none')" data-bg-btn="none"
+                                class="bg-effect-btn px-3 py-1.5 rounded-xl text-xs font-semibold border border-[#f37021] bg-[#f37021]/15 text-[#f37021] cursor-pointer transition-all">
+                                <i class="fa-solid fa-ban mr-1"></i> Без ефекту
+                            </button>
+                            <button type="button" onclick="setBackgroundEffect('blur-light')" data-bg-btn="blur-light"
+                                class="bg-effect-btn px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-[#f37021] cursor-pointer transition-all">
+                                <i class="fa-solid fa-droplet mr-1"></i> Легке розмиття
+                            </button>
+                            <button type="button" onclick="setBackgroundEffect('blur-strong')" data-bg-btn="blur-strong"
+                                class="bg-effect-btn px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-[#f37021] cursor-pointer transition-all">
+                                <i class="fa-solid fa-cloud mr-1"></i> Сильне розмиття
+                            </button>
+                            <button type="button" onclick="setBackgroundEffect('preset-office')"
+                                data-bg-btn="preset-office"
+                                class="bg-effect-btn px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-[#f37021] cursor-pointer transition-all">
+                                <i class="fa-solid fa-building mr-1"></i> Офіс
+                            </button>
+                            <button type="button" onclick="setBackgroundEffect('preset-edu')" data-bg-btn="preset-edu"
+                                class="bg-effect-btn px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-[#f37021] cursor-pointer transition-all">
+                                <i class="fa-solid fa-chalkboard mr-1"></i> Аудиторія
+                            </button>
+                            <label title="Завантажити власне фото фону"
+                                class="px-3 py-1.5 rounded-xl text-xs font-semibold border border-dashed border-slate-300 dark:border-slate-700 hover:border-[#f37021] text-slate-600 dark:text-slate-300 cursor-pointer transition-all">
+                                <i class="fa-solid fa-image mr-1"></i> Свій фон
+                                <input type="file" accept="image/*" class="hidden"
+                                    onchange="uploadCustomBackground(this)">
+                            </label>
+                        </div>
+                    </div>
+
+                    <!-- Селектори вибору камери та мікрофона -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div class="relative">
+                            <i
+                                class="fa-solid fa-microphone absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400"></i>
+                            <select id="audio-input-select" onchange="changePreviewDevice()"
+                                class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-[#f37021] rounded-xl pl-8 pr-3 py-2 text-xs text-slate-700 dark:text-slate-300 outline-none truncate cursor-pointer">
+                                <option value="">Мікрофон за замовчуванням</option>
+                            </select>
+                        </div>
+                        <div class="relative">
+                            <i
+                                class="fa-solid fa-video absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400"></i>
+                            <select id="video-input-select" onchange="changePreviewDevice()"
+                                class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-[#f37021] rounded-xl pl-8 pr-3 py-2 text-xs text-slate-700 dark:text-slate-300 outline-none truncate cursor-pointer">
+                                <option value="">Камера за замовчуванням</option>
+                            </select>
+                        </div>
+                    </div>
                 </div>
-                <div>
-                    <h2 class="text-lg font-bold text-slate-900 dark:text-slate-100">Налаштування підключення</h2>
-                    <p class="text-xs text-slate-500 dark:text-slate-400">Оберіть роль або введіть дані</p>
+
+                <!-- Права частина: Інформація про сесію та кнопка входу (5 колонок) -->
+                <div class="lg:col-span-5 flex flex-col justify-between gap-5 lg:pt-2">
+                    <div>
+                        <span
+                            class="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#f37021] bg-[#f37021]/10 px-2.5 py-1 rounded-lg mb-2">
+                            <i class="fa-solid fa-circle-check"></i> Готові приєднатися?
+                        </span>
+                        <h2 id="display-room-name"
+                            class="text-xl md:text-2xl font-bold text-slate-900 dark:text-slate-100 leading-snug break-words">
+                            Завантаження кімнати...
+                        </h2>
+                        <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                            Перевірте звук, камеру та фон перед входом у відеоконференцію
+                        </p>
+                    </div>
+
+                    <!-- Картка профілю учасника з Moodle -->
+                    <div
+                        class="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col gap-3">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-xs text-slate-500 dark:text-slate-400">Учасник</span>
+                            <span id="display-user-name"
+                                class="text-xs font-bold text-slate-900 dark:text-slate-100 text-right truncate">
+                                Завантаження...
+                            </span>
+                        </div>
+                        <div class="border-t border-slate-200 dark:border-slate-800"></div>
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-xs text-slate-500 dark:text-slate-400">Роль у кімнаті</span>
+                            <span id="display-user-role"
+                                class="text-xs font-bold px-2.5 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                —
+                            </span>
+                        </div>
+                    </div>
+
+                    <button id="connect-btn" onclick="connectToRoom()"
+                        class="w-full bg-[#f37021] hover:bg-[#e0631d] text-white py-3.5 px-6 rounded-2xl font-semibold shadow-lg shadow-orange-600/25 transition-all cursor-pointer flex items-center justify-center gap-2 text-base active:scale-[0.99]">
+                        <i class="fa-solid fa-right-to-bracket"></i>
+                        <span>Підключитись до дзвінка</span>
+                    </button>
+
+                    <!-- Швидке перемикання ролі тільки якщо відкрито напряму без Moodle -->
+                    <div id="dev-role-switcher"
+                        class="hidden flex items-center justify-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/70">
+                        <span class="text-[11px] text-slate-400">Локальний тест (без Moodle):</span>
+                        <button type="button" onclick="setUser('Mentor Anton', 'Ментор')"
+                            class="px-2.5 py-1 bg-orange-500/10 hover:bg-orange-500/20 text-orange-600 dark:text-orange-400 text-[11px] font-semibold rounded-lg cursor-pointer">
+                            Ментор
+                        </button>
+                        <button type="button" onclick="setUser('Student Ivan', 'Студент')"
+                            class="px-2.5 py-1 bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400 text-[11px] font-semibold rounded-lg cursor-pointer">
+                            Студент
+                        </button>
+                    </div>
                 </div>
             </div>
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <div>
-                    <label
-                        class="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">Бекенд
-                        URL</label>
-                    <input type="text" id="backend-url" value="https://communicator-c1it.onrender.com"
-                        class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-[#f37021] rounded-xl px-4 py-3 text-sm text-slate-900 dark:text-slate-200 outline-none">
-                </div>
-                <div>
-                    <label
-                        class="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">Назва
-                        кімнати</label>
-                    <input type="text" id="room-name" value="room-1"
-                        class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-[#f37021] rounded-xl px-4 py-3 text-sm text-slate-900 dark:text-slate-200 outline-none">
-                </div>
-            </div>
-            <div>
-                <label
-                    class="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">Учасник</label>
-                <input type="text" id="username" value="Mentor Anton"
-                    class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-[#f37021] rounded-xl px-4 py-3 text-sm text-slate-900 dark:text-slate-200 outline-none mb-3">
-                <div class="flex flex-wrap gap-2">
-                    <button type="button" onclick="setUser('Mentor Anton', 'Ментор')"
-                        class="px-4 py-2 bg-orange-500/10 hover:bg-orange-500/20 border border-orange-500/30 text-orange-600 dark:text-orange-400 text-xs font-semibold rounded-xl transition-all cursor-pointer"><i
-                            class="fa-solid fa-chalkboard-user"></i> Ментор (Anton)</button>
-                    <button type="button" onclick="setUser('Student Ivan', 'Студент')"
-                        class="px-4 py-2 bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/30 text-blue-600 dark:text-blue-400 text-xs font-semibold rounded-xl transition-all cursor-pointer"><i
-                            class="fa-solid fa-graduation-cap"></i> Студент (Ivan)</button>
-                </div>
-            </div>
-            <button id="connect-btn" onclick="connectToRoom()"
-                class="w-full bg-[#f37021] hover:bg-[#e0631d] text-white py-3.5 rounded-xl font-semibold shadow-lg shadow-orange-600/25 transition-all cursor-pointer flex items-center justify-center gap-2 text-base">
-                Підключитись до дзвінка
-            </button>
         </div>
-        <div id="call-container" class="hidden flex-1 flex flex-col gap-4">
+
+        <!-- Екран конференції -->
+        <div id="call-container" class="hidden w-full flex-1 flex flex-col gap-6">
+            <!-- Верхня панель керування -->
             <div
                 class="flex flex-col sm:flex-row justify-between items-center gap-3 bg-white dark:bg-[#1a222d] px-5 py-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-md">
                 <div class="flex items-center gap-3 flex-wrap">
-                    <div class="flex items-center gap-2">
-                        <span class="w-3 h-3 rounded-full bg-emerald-500 animate-pulse"></span>
-                        <span id="current-room-label"
-                            class="text-sm font-semibold text-slate-800 dark:text-slate-200">Кімната: </span>
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <div class="flex items-center gap-2">
+                            <span class="w-3 h-3 rounded-full bg-emerald-500 animate-pulse"></span>
+                            <span id="current-room-label"
+                                class="text-sm font-semibold text-slate-800 dark:text-slate-200">Кімната: </span>
+                        </div>
+                        <button onclick="openParticipantsDrawer()" title="Показати список учасників"
+                            class="text-xs px-2.5 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-lg font-medium cursor-pointer transition-all flex items-center gap-1.5">
+                            <i class="fa-solid fa-users text-[#f37021]"></i>
+                            <span id="participant-count">Учасників: 0</span>
+                        </button>
                     </div>
                     <span id="current-user-label"
                         class="text-xs px-3 py-1 bg-[#f37021]/10 text-[#f37021] dark:text-orange-400 font-medium rounded-full"></span>
                 </div>
-                <div class="flex items-center gap-2">
+
+                <!-- Банер 1-на-1 кімнати (для ментора) -->
+                <div id="active-box-banner"
+                    class="hidden flex items-center gap-3 bg-emerald-500/15 border border-emerald-500/30 px-3 py-1.5 rounded-xl">
+                    <span class="text-xs font-semibold text-emerald-700 dark:text-emerald-300">Ви в кімнаті студента:
+                        <span id="active-student-name" class="font-bold"></span> (1-на-1)</span>
+                    <button onclick="leaveStudentBox()"
+                        class="px-3 py-1 bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold rounded-lg cursor-pointer shadow-sm">Вийти
+                        з кімнати</button>
+                </div>
+
+                <div class="flex items-center gap-2 flex-wrap">
                     <button onclick="toggleAudio()" id="audio-btn"
                         class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-xl transition-all flex items-center gap-2 cursor-pointer shadow-md"><i
                             id="audio-icon" class="fa-solid fa-microphone"></i><span
@@ -104,18 +287,348 @@
                     <button onclick="toggleVideo()" id="video-btn"
                         class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-xl transition-all flex items-center gap-2 cursor-pointer shadow-md"><i
                             id="video-icon" class="fa-solid fa-video"></i><span id="video-text">Відео</span></button>
+                    <button onclick="toggleScreenShare()" id="screen-share-btn"
+                        class="px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl transition-all flex items-center gap-2 cursor-pointer border border-slate-200 dark:border-slate-700 shadow-sm"><i
+                            id="screen-share-icon" class="fa-solid fa-desktop"></i><span
+                            id="screen-share-text">Екран</span></button>
+
+                    <!-- ПІДНЯТИ РУКУ (Google Meet style) -->
+                    <button onclick="toggleRaiseHand()" id="raise-hand-btn" title="Підняти / опустити руку"
+                        class="px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl transition-all flex items-center gap-2 cursor-pointer border border-slate-200 dark:border-slate-700 shadow-sm">
+                        <i id="raise-hand-icon" class="fa-solid fa-hand"></i>
+                        <span id="raise-hand-text" class="hidden sm:inline">Рука</span>
+                    </button>
+
+                    <!-- РЕАКЦІЇ (Google Meet style popover) -->
+                    <div class="relative" id="reactions-wrapper">
+                        <button onclick="toggleReactionsMenu()" id="reactions-btn" title="Надіслати реакцію"
+                            class="px-3 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl transition-all flex items-center gap-1.5 cursor-pointer border border-slate-200 dark:border-slate-700 shadow-sm">
+                            <i class="fa-regular fa-face-smile text-amber-500 text-sm"></i>
+                            <span class="hidden md:inline">Реакції</span>
+                        </button>
+                        <div id="reactions-popover"
+                            class="hidden absolute top-full mt-2 left-1/2 -translate-x-1/2 bg-white dark:bg-[#1a222d] border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl px-2.5 py-2 flex items-center gap-1.5 z-40">
+                            <button type="button" onclick="sendReaction('👍')" title="Подобається"
+                                class="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-lg flex items-center justify-center transition-transform hover:scale-125 cursor-pointer">👍</button>
+                            <button type="button" onclick="sendReaction('👎')" title="Не подобається"
+                                class="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-lg flex items-center justify-center transition-transform hover:scale-125 cursor-pointer">👎</button>
+                            <button type="button" onclick="sendReaction('❤️')" title="Сердечко"
+                                class="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-lg flex items-center justify-center transition-transform hover:scale-125 cursor-pointer">❤️</button>
+                            <button type="button" onclick="sendReaction('🎉')" title="Святкування"
+                                class="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-lg flex items-center justify-center transition-transform hover:scale-125 cursor-pointer">🎉</button>
+                            <button type="button" onclick="sendReaction('👏')" title="Оплески"
+                                class="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-lg flex items-center justify-center transition-transform hover:scale-125 cursor-pointer">👏</button>
+                            <button type="button" onclick="sendReaction('😂')" title="Смішно"
+                                class="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-lg flex items-center justify-center transition-transform hover:scale-125 cursor-pointer">😂</button>
+                            <button type="button" onclick="sendReaction('🤔')" title="Замислився"
+                                class="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-lg flex items-center justify-center transition-transform hover:scale-125 cursor-pointer">🤔</button>
+                        </div>
+                    </div>
+
+                    <!-- Швидке перемикання фону під час дзвінка -->
+                    <select id="incall-bg-select" onchange="setBackgroundEffect(this.value)" title="Фільтр фону"
+                        class="px-2.5 py-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 outline-none cursor-pointer">
+                        <option value="none">Фон: Без ефекту</option>
+                        <option value="blur-light">Фон: Легке розмиття</option>
+                        <option value="blur-strong">Фон: Сильне розмиття</option>
+                        <option value="preset-office">Фон: Офіс</option>
+                        <option value="preset-edu">Фон: Аудиторія</option>
+                    </select>
+
+                    <!-- Перемикач сітки для стандартного вигляду -->
+                    <div id="standard-layout-controls"
+                        class="hidden md:flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                        <button onclick="setLayoutMode('standard', 'video-grid')" id="layout-standard-btn"
+                            class="px-2.5 py-1 text-xs font-semibold rounded-lg bg-[#f37021] text-white cursor-pointer transition-all shadow-sm">Стандарт</button>
+                        <button onclick="setLayoutMode('compact', 'video-grid')" id="layout-compact-btn"
+                            class="px-2.5 py-1 text-xs font-semibold rounded-lg text-slate-600 dark:text-slate-300 hover:text-slate-900 cursor-pointer transition-all">Компактна</button>
+                        <button onclick="setLayoutMode('spotlight', 'video-grid')" id="layout-spotlight-btn"
+                            class="px-2.5 py-1 text-xs font-semibold rounded-lg text-slate-600 dark:text-slate-300 hover:text-slate-900 cursor-pointer transition-all">Спотлайт</button>
+                    </div>
+
+                    <button onclick="toggleChat()" id="chat-toggle-btn"
+                        class="relative px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl transition-all flex items-center gap-2 cursor-pointer border border-slate-200 dark:border-slate-700 shadow-sm"><i
+                            class="fa-solid fa-comments"></i><span>Чат</span>
+                        <span id="chat-toggle-unread" class="hidden w-2 h-2 rounded-full bg-[#f37021]"></span>
+                    </button>
+
+                    <!-- Кнопки Бліцу (тільки для ментора) -->
+                    <button onclick="openMentorBlitzSetup()" id="mentor-blitz-btn"
+                        class="hidden px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-xl transition-all flex items-center gap-2 cursor-pointer shadow-md"><i
+                            class="fa-solid fa-bolt"></i><span>Запустити бліц</span></button>
+
+                    <button onclick="stopBlitzForAll()" id="mentor-blitz-stop-btn"
+                        class="hidden px-3.5 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold rounded-xl transition-all flex items-center gap-2 cursor-pointer shadow-md animate-pulse"><i
+                            class="fa-solid fa-stopwatch"></i><span>Закрити бліц</span></button>
+
+                    <!-- Кнопки керування кімнатами для ментора -->
+                    <button onclick="createBreakoutRooms()" id="mentor-breakout-toggle-btn"
+                        class="hidden px-3.5 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold rounded-xl transition-all flex items-center gap-2 cursor-pointer shadow-md"><i
+                            class="fa-solid fa-people-arrows"></i><span>Створити кімнати для студентів</span></button>
+
+                    <button onclick="closeBreakoutRooms()" id="mentor-breakout-close-btn"
+                        class="hidden px-3.5 py-2 bg-slate-700 hover:bg-slate-600 text-white text-xs font-semibold rounded-xl transition-all flex items-center gap-2 cursor-pointer shadow-md"><i
+                            class="fa-solid fa-users"></i><span>Зібрати всіх назад</span></button>
+
                     <button onclick="disconnectRoom()"
                         class="px-3.5 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold rounded-xl transition-all flex items-center gap-2 cursor-pointer shadow-md"><i
                             class="fa-solid fa-phone-slash"></i><span>Вийти</span></button>
                 </div>
             </div>
-            <div id="video-grid" class="grid grid-cols-1 md:grid-cols-2 gap-6"></div>
+
+            <!-- Банер черги піднятих рук (Google Meet style) -->
+            <div id="raised-hands-banner"
+                class="hidden bg-amber-500/15 border border-amber-500/35 px-4 py-2.5 rounded-2xl flex justify-between items-center gap-3 flex-wrap shadow-sm">
+                <div class="flex items-center gap-2.5 flex-wrap text-xs">
+                    <span class="inline-flex items-center gap-1.5 font-bold text-amber-600 dark:text-amber-400">
+                        <i class="fa-solid fa-hand animate-bounce"></i> Підняті руки:
+                    </span>
+                    <div id="raised-hands-list" class="flex items-center gap-1.5 flex-wrap"></div>
+                </div>
+                <button id="lower-all-hands-btn" onclick="lowerAllHands()"
+                    class="hidden px-3 py-1 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold rounded-xl cursor-pointer transition-all">
+                    Опустити всі руки
+                </button>
+            </div>
+
+            <!-- 1. Стандартна сітка + Бокова панель (Чат / Учасники) -->
+            <div id="standard-call-view" class="flex-1 flex flex-col gap-4">
+                <!-- Банер запрошення / повернення в окрему кімнату для студента -->
+                <div id="breakout-invite-banner"
+                    class="hidden bg-amber-500/15 border border-amber-500/30 p-3.5 rounded-2xl flex justify-between items-center shadow-md flex-wrap gap-2">
+                    <span class="text-xs font-semibold text-amber-800 dark:text-amber-200 flex items-center gap-2"><i
+                            class="fa-solid fa-person-walking-arrow-right text-[#f37021] text-base"></i> Окремі кімнати
+                        відкрито. Ви можете зайти в свою кімнату (увімкнеться демонстрація екрана).</span>
+                    <button onclick="acceptBreakoutRoom()"
+                        class="px-4 py-2 bg-[#f37021] hover:bg-[#e0631d] text-white text-xs font-semibold rounded-xl cursor-pointer shadow-sm">Зайти
+                        в окрему кімнату</button>
+                </div>
+
+                <!-- Статус і кнопка виходу для студента, коли він всередині окремої кімнати -->
+                <div id="student-in-breakout-banner"
+                    class="hidden bg-emerald-500/15 border border-emerald-500/30 p-3.5 rounded-2xl flex justify-between items-center shadow-md flex-wrap gap-2">
+                    <span id="student-breakout-status-text"
+                        class="text-xs font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+                        <i class="fa-solid fa-shield-halved"></i> Ви в окремій кімнаті. Ви ізольовані від усіх, доки
+                        ментор не зайде до вас.
+                    </span>
+                    <button onclick="leaveBreakoutRoomAsStudent()"
+                        class="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold rounded-xl cursor-pointer shadow-sm">Вийти
+                        з кімнати</button>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-4 gap-6 flex-1">
+                    <div id="video-grid" class="lg:col-span-3 grid grid-cols-1 md:grid-cols-2 gap-6 auto-rows-max">
+                    </div>
+
+                    <!-- Права панель: Чат + Список учасників -->
+                    <div id="chat-panel"
+                        class="hidden lg:flex lg:col-span-1 bg-white dark:bg-[#1a222d] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xl flex-col h-[70vh] lg:h-auto overflow-hidden">
+
+                        <!-- Шапка панелі + перемикач Чат / Учасники -->
+                        <div
+                            class="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 flex flex-col">
+                            <div class="px-3 py-2.5 flex justify-between items-center gap-2">
+                                <div class="flex items-center gap-1.5 flex-1">
+                                    <button type="button" id="sidebar-tab-chat" onclick="switchSidebarView('chat')"
+                                        class="flex-1 py-1.5 px-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 bg-[#f37021] text-white shadow-sm">
+                                        <i class="fa-solid fa-comments"></i>
+                                        <span>Чат</span>
+                                    </button>
+                                    <button type="button" id="sidebar-tab-people" onclick="switchSidebarView('people')"
+                                        class="flex-1 py-1.5 px-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700">
+                                        <i class="fa-solid fa-users"></i>
+                                        <span>Учасники</span>
+                                        <span id="sidebar-people-count"
+                                            class="text-[10px] px-1.5 py-0.2 rounded-full bg-black/10 dark:bg-white/10">1</span>
+                                    </button>
+                                </div>
+                                <button onclick="toggleChat()"
+                                    class="lg:hidden text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer px-1">
+                                    <i class="fa-solid fa-xmark"></i>
+                                </button>
+                            </div>
+
+                            <!-- Підвкладки чату (Загальний / Приватний 1-на-1) -->
+                            <div id="chat-tabs-bar" class="hidden px-2.5 pb-2 flex gap-1.5">
+                                <button type="button" id="tab-general-chat" onclick="switchChatTab('general')"
+                                    class="flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 bg-[#f37021] text-white shadow-sm">
+                                    <i class="fa-solid fa-users text-[10px]"></i>
+                                    <span>Загальний</span>
+                                    <span id="badge-unread-general"
+                                        class="hidden w-2 h-2 rounded-full bg-white animate-ping"></span>
+                                </button>
+                                <button type="button" id="tab-private-chat" onclick="switchChatTab('private')"
+                                    class="flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700 truncate">
+                                    <i class="fa-solid fa-lock text-[10px]"></i>
+                                    <span id="tab-private-label" class="truncate">Приватний</span>
+                                    <span id="badge-unread-private"
+                                        class="hidden w-2 h-2 rounded-full bg-[#f37021] animate-ping"></span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- КОНТЕЙНЕР ЧАТУ -->
+                        <div id="sidebar-chat-container" class="flex-1 flex flex-col overflow-hidden">
+                            <!-- Список повідомлень ЗАГАЛЬНОГО чату -->
+                            <div id="chat-messages"
+                                class="flex-1 p-3.5 overflow-y-auto flex flex-col gap-2.5 max-h-[60vh] lg:max-h-none"></div>
+
+                            <!-- Список повідомлень ПРИВАТНОГО чату (1-на-1, без збереження на сервер) -->
+                            <div id="private-chat-messages"
+                                class="hidden flex-1 p-3.5 overflow-y-auto flex-col gap-2.5 max-h-[60vh] lg:max-h-none bg-indigo-500/[0.03]">
+                                <div id="private-chat-empty-hint"
+                                    class="my-auto text-center px-4 py-6 flex flex-col items-center gap-2 text-slate-400">
+                                    <div
+                                        class="w-10 h-10 rounded-full bg-indigo-500/10 text-indigo-400 flex items-center justify-center">
+                                        <i class="fa-solid fa-user-secret"></i>
+                                    </div>
+                                    <p class="text-[11px] leading-relaxed">
+                                        Приватний чат кімнати 1-на-1.<br>Повідомлення бачите лише ви та ваш співрозмовник,
+                                        на сервер вони не зберігаються.
+                                    </p>
+                                </div>
+                            </div>
+
+                            <!-- Поле вводу повідомлень -->
+                            <div
+                                class="p-3 border-t border-slate-200 dark:border-slate-800 flex gap-2 bg-slate-50 dark:bg-slate-900/50 items-center">
+                                <input type="text" id="chat-input" placeholder="Повідомлення в загальний чат..."
+                                    onkeydown="if(event.key==='Enter') sendChatMessage()"
+                                    class="flex-1 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-slate-200 outline-none focus:border-[#f37021]">
+                                <input type="file" id="chat-file-input" class="hidden" onchange="uploadAndSendFile(this)">
+                                <button id="chat-attach-btn" onclick="document.getElementById('chat-file-input').click()"
+                                    title="Прикріпити файл (до 100МБ)"
+                                    class="px-3 py-2 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl cursor-pointer shadow-sm">
+                                    <i class="fa-solid fa-paperclip"></i>
+                                </button>
+                                <button onclick="sendChatMessage()"
+                                    class="px-3.5 py-2 bg-[#f37021] hover:bg-[#e0631d] text-white text-xs font-semibold rounded-xl cursor-pointer shadow-md">
+                                    <i class="fa-solid fa-paper-plane"></i>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- КОНТЕЙНЕР СПИСКУ УЧАСНИКІВ (People Drawer) -->
+                        <div id="sidebar-people-container" class="hidden flex-1 flex-col overflow-hidden">
+                            <div id="mentor-mute-all-bar"
+                                class="hidden p-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 flex justify-between items-center">
+                                <span class="text-[11px] text-slate-500 dark:text-slate-400">Модерація звуку</span>
+                                <button type="button" onclick="muteAllParticipants()"
+                                    class="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold rounded-lg cursor-pointer flex items-center gap-1.5 shadow-sm">
+                                    <i class="fa-solid fa-microphone-slash"></i> Вимкнути звук усім
+                                </button>
+                            </div>
+                            <div id="participants-list"
+                                class="flex-1 p-3 overflow-y-auto flex flex-col gap-2 max-h-[60vh] lg:max-h-none"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 2. Нижня сітка ментора для окремих кімнат -->
+            <div id="mentor-breakout-room"
+                class="hidden flex-col gap-4 pt-4 border-t border-slate-200 dark:border-slate-800">
+                <div
+                    class="flex justify-between items-center bg-white dark:bg-[#1a222d] px-5 py-3 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex-wrap gap-3">
+                    <div class="flex items-center gap-2 text-xs font-bold text-amber-600 dark:text-amber-400">
+                        <i class="fa-solid fa-tower-broadcast animate-pulse"></i>
+                        <span>Пульт моніторингу окремих кімнат студентів</span>
+                    </div>
+                    <div
+                        class="hidden md:flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                        <button onclick="setLayoutMode('standard', 'breakout-room-grid')" id="breakout-standard-btn"
+                            class="px-2.5 py-1 text-xs font-semibold rounded-lg bg-[#f37021] text-white cursor-pointer transition-all shadow-sm">Стандарт</button>
+                        <button onclick="setLayoutMode('compact', 'breakout-room-grid')" id="breakout-compact-btn"
+                            class="px-2.5 py-1 text-xs font-semibold rounded-lg text-slate-600 dark:text-slate-300 hover:text-slate-900 cursor-pointer transition-all">Компактна</button>
+                        <button onclick="setLayoutMode('spotlight', 'breakout-room-grid')" id="breakout-spotlight-btn"
+                            class="px-2.5 py-1 text-xs font-semibold rounded-lg text-slate-600 dark:text-slate-300 hover:text-slate-900 cursor-pointer transition-all">Спотлайт</button>
+                    </div>
+                </div>
+                <div id="breakout-room-grid"
+                    class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 auto-rows-max"></div>
+            </div>
         </div>
     </main>
+
+    <!-- МОДАЛКА КОНСТРУКТОРА БЛІЦУ (ДЛЯ МЕНТОРА) -->
+    <div id="mentor-blitz-modal"
+        class="hidden fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <div
+            class="bg-white dark:bg-[#1a222d] border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+            <div
+                class="p-5 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center bg-slate-50 dark:bg-slate-900/50">
+                <div class="flex items-center gap-2.5">
+                    <div class="p-2 bg-indigo-500/10 text-indigo-500 rounded-xl"><i class="fa-solid fa-bolt"></i></div>
+                    <div>
+                        <h3 class="text-base font-bold text-slate-900 dark:text-slate-100">Налаштування Бліц-опитування
+                        </h3>
+                        <p class="text-xs text-slate-500 dark:text-slate-400">Відредагуйте запитання та запустіть форму
+                            для студентів</p>
+                    </div>
+                </div>
+                <button onclick="closeMentorBlitzSetup()"
+                    class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 w-8 h-8 rounded-full flex items-center justify-center cursor-pointer">
+                    <i class="fa-solid fa-xmark text-base"></i>
+                </button>
+            </div>
+            <div id="mentor-blitz-questions-list" class="flex-1 overflow-y-auto p-5 flex flex-col gap-3"></div>
+            <div
+                class="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 flex justify-between items-center gap-3 flex-wrap">
+                <button type="button" onclick="addMentorBlitzQuestion()"
+                    class="px-3.5 py-2 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl cursor-pointer flex items-center gap-1.5">
+                    <i class="fa-solid fa-plus"></i> Додати запитання
+                </button>
+                <div class="flex items-center gap-2">
+                    <button type="button" onclick="closeMentorBlitzSetup()"
+                        class="px-4 py-2 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-semibold rounded-xl cursor-pointer">
+                        Скасувати
+                    </button>
+                    <button type="button" onclick="launchBlitzToStudents()"
+                        class="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-xl cursor-pointer shadow-lg shadow-indigo-600/25 flex items-center gap-2">
+                        <i class="fa-solid fa-paper-plane"></i> Відправити бліц
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- МОДАЛКА БЛІЦУ (ДЛЯ СТУДЕНТА) -->
+    <div id="student-blitz-modal"
+        class="hidden fixed inset-0 bg-black/85 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <div
+            class="bg-white dark:bg-[#1a222d] border-2 border-indigo-500/40 rounded-3xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+            <div
+                class="p-5 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center bg-indigo-500/10">
+                <div class="flex items-center gap-2.5">
+                    <div class="p-2 bg-indigo-600 text-white rounded-xl animate-pulse"><i class="fa-solid fa-bolt"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-base font-bold text-slate-900 dark:text-slate-100">Бліц-опитування!</h3>
+                        <p class="text-xs text-slate-600 dark:text-slate-300">Швидко впишіть відповіді. Ментор може
+                            закрити форму в будь-який момент!</p>
+                    </div>
+                </div>
+            </div>
+            <form id="student-blitz-form" onsubmit="event.preventDefault(); submitStudentBlitz(false);"
+                class="flex-1 overflow-y-auto p-5 flex flex-col gap-4">
+                <div id="student-blitz-questions-list" class="flex flex-col gap-4"></div>
+            </form>
+            <div
+                class="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 flex justify-end">
+                <button type="button" onclick="submitStudentBlitz(false)"
+                    class="w-full sm:w-auto px-6 py-3 bg-[#f37021] hover:bg-[#e0631d] text-white text-sm font-bold rounded-xl cursor-pointer shadow-lg shadow-orange-600/25 flex items-center justify-center gap-2">
+                    <i class="fa-solid fa-check-double"></i> Відправити результат
+                </button>
+            </div>
+        </div>
+    </div>
+
     <footer
         class="w-full bg-white dark:bg-[#18222d] text-center text-xs text-slate-500 dark:text-slate-400 py-4 border-t border-slate-200 dark:border-slate-800 flex justify-between px-6">
         <span>porta.one/edu • LiveKit</span><span>Система управління відеоконференціями</span>
     </footer>
+
     <script>
         function toggleTheme() {
             const h = document.documentElement;
@@ -127,106 +640,1866 @@
             if (dark) { icon.className = "fa-solid fa-sun"; text.textContent = "Світла"; }
             else { icon.className = "fa-solid fa-moon"; text.textContent = "Темна"; }
         }
+
+        // Закриття поповера реакцій при кліку поза ним
+        document.addEventListener('click', (e) => {
+            const wrapper = document.getElementById('reactions-wrapper');
+            const popover = document.getElementById('reactions-popover');
+            if (wrapper && popover && !wrapper.contains(e.target)) {
+                popover.classList.add('hidden');
+            }
+        });
+
+        // --- СТАН ПОПЕРЕДНЬОГО ПЕРЕГЛЯДУ ТА ВІРТУАЛЬНОГО ФОНУ ---
+        let rawCameraStream = null;
+        let processedVideoStream = null;
+        let previewMicEnabled = true;
+        let previewCamEnabled = true;
+        let audioCtx = null;
+        let micMeterInterval = null;
+
+        let currentBgEffect = 'none';
+        let customBgImage = null;
+        let presetBgImages = {};
+        let selfieSegmentation = null;
+        let segmentationReady = false;
+        let renderLoopId = null;
+
+        function createPresetBackgrounds() {
+            const c1 = document.createElement('canvas');
+            c1.width = 1280; c1.height = 720;
+            const g1 = c1.getContext('2d');
+            const grad1 = g1.createLinearGradient(0, 0, 1280, 720);
+            grad1.addColorStop(0, '#1e293b');
+            grad1.addColorStop(0.5, '#0f172a');
+            grad1.addColorStop(1, '#33180c');
+            g1.fillStyle = grad1;
+            g1.fillRect(0, 0, 1280, 720);
+            g1.fillStyle = 'rgba(243, 112, 33, 0.14)';
+            g1.beginPath(); g1.arc(1050, 160, 260, 0, Math.PI * 2); g1.fill();
+            g1.fillStyle = 'rgba(255, 255, 255, 0.04)';
+            g1.fillRect(80, 100, 420, 520);
+            presetBgImages['preset-office'] = c1;
+
+            const c2 = document.createElement('canvas');
+            c2.width = 1280; c2.height = 720;
+            const g2 = c2.getContext('2d');
+            const grad2 = g2.createLinearGradient(0, 0, 1280, 720);
+            grad2.addColorStop(0, '#0f172a');
+            grad2.addColorStop(0.6, '#1e1b4b');
+            grad2.addColorStop(1, '#172554');
+            g2.fillStyle = grad2;
+            g2.fillRect(0, 0, 1280, 720);
+            g2.strokeStyle = 'rgba(99, 102, 241, 0.18)';
+            g2.lineWidth = 2;
+            for (let x = 0; x < 1280; x += 80) {
+                g2.beginPath(); g2.moveTo(x, 0); g2.lineTo(x, 720); g2.stroke();
+            }
+            presetBgImages['preset-edu'] = c2;
+        }
+
+        function initSelfieSegmentation() {
+            if (selfieSegmentation || typeof SelfieSegmentation === 'undefined') return;
+            try {
+                selfieSegmentation = new SelfieSegmentation({
+                    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/${file}`
+                });
+                selfieSegmentation.setOptions({ modelSelection: 1, selfieMode: false });
+                selfieSegmentation.onResults(onSegmentationResults);
+                segmentationReady = true;
+            } catch (e) {
+                console.warn('MediaPipe SelfieSegmentation init failed:', e);
+            }
+        }
+
+        function onSegmentationResults(results) {
+            const canvas = document.getElementById('preview-canvas');
+            if (!canvas) return;
+            const ctx = canvas.getContext('2d');
+            const w = results.image.width || 1280;
+            const h = results.image.height || 720;
+            if (canvas.width !== w || canvas.height !== h) {
+                canvas.width = w;
+                canvas.height = h;
+            }
+
+            ctx.save();
+            ctx.clearRect(0, 0, w, h);
+
+            ctx.drawImage(results.segmentationMask, 0, 0, w, h);
+            ctx.globalCompositeOperation = 'source-in';
+            ctx.drawImage(results.image, 0, 0, w, h);
+
+            ctx.globalCompositeOperation = 'destination-over';
+            if (currentBgEffect === 'blur-light') {
+                ctx.filter = 'blur(8px)';
+                ctx.drawImage(results.image, 0, 0, w, h);
+                ctx.filter = 'none';
+            } else if (currentBgEffect === 'blur-strong') {
+                ctx.filter = 'blur(20px)';
+                ctx.drawImage(results.image, 0, 0, w, h);
+                ctx.filter = 'none';
+            } else if (currentBgEffect === 'custom' && customBgImage) {
+                ctx.drawImage(customBgImage, 0, 0, w, h);
+            } else if (presetBgImages[currentBgEffect]) {
+                ctx.drawImage(presetBgImages[currentBgEffect], 0, 0, w, h);
+            } else {
+                ctx.drawImage(results.image, 0, 0, w, h);
+            }
+
+            ctx.restore();
+        }
+
+        async function startCanvasRenderLoop() {
+            if (renderLoopId) cancelAnimationFrame(renderLoopId);
+            const video = document.getElementById('raw-camera-video');
+            const canvas = document.getElementById('preview-canvas');
+            const ctx = canvas.getContext('2d');
+
+            const loop = async () => {
+                if (video && video.readyState >= 2 && previewCamEnabled) {
+                    if (currentBgEffect !== 'none' && segmentationReady && selfieSegmentation) {
+                        try {
+                            await selfieSegmentation.send({ image: video });
+                        } catch (e) {
+                            ctx.drawImage(video, 0, 0, canvas.width || 1280, canvas.height || 720);
+                        }
+                    } else {
+                        const w = video.videoWidth || 1280;
+                        const h = video.videoHeight || 720;
+                        if (canvas.width !== w || canvas.height !== h) {
+                            canvas.width = w;
+                            canvas.height = h;
+                        }
+                        ctx.drawImage(video, 0, 0, w, h);
+                    }
+                }
+                renderLoopId = requestAnimationFrame(loop);
+            };
+            loop();
+        }
+
+        function setBackgroundEffect(effect) {
+            currentBgEffect = effect;
+            if (effect !== 'none') initSelfieSegmentation();
+
+            const statusLabels = {
+                'none': 'Вимкнено',
+                'blur-light': 'Легке розмиття',
+                'blur-strong': 'Сильне розмиття',
+                'preset-office': 'Офіс',
+                'preset-edu': 'Аудиторія',
+                'custom': 'Власне фото'
+            };
+            const statusEl = document.getElementById('bg-filter-status');
+            if (statusEl) statusEl.textContent = statusLabels[effect] || 'Активно';
+
+            const inCallSelect = document.getElementById('incall-bg-select');
+            if (inCallSelect && Array.from(inCallSelect.options).some(o => o.value === effect)) {
+                inCallSelect.value = effect;
+            }
+
+            document.querySelectorAll('.bg-effect-btn').forEach(btn => {
+                if (btn.getAttribute('data-bg-btn') === effect) {
+                    btn.className = "bg-effect-btn px-3 py-1.5 rounded-xl text-xs font-semibold border border-[#f37021] bg-[#f37021]/15 text-[#f37021] cursor-pointer transition-all";
+                } else {
+                    btn.className = "bg-effect-btn px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-[#f37021] cursor-pointer transition-all";
+                }
+            });
+        }
+
+        function uploadCustomBackground(input) {
+            const file = input.files?.[0];
+            if (!file) return;
+            const img = new Image();
+            img.onload = () => {
+                customBgImage = img;
+                setBackgroundEffect('custom');
+            };
+            img.src = URL.createObjectURL(file);
+        }
+
+        // --- СИНХРОНІЗАЦІЯ ДАНИХ З MOODLE (LTI) ---
+        function syncLobbyDisplayInfo() {
+            const roomVal = (document.getElementById('room-name')?.value || '').trim();
+            const fullUserVal = (document.getElementById('username')?.value || '').trim();
+
+            if (!roomVal && !fullUserVal) {
+                document.getElementById('room-name').value = 'room-1';
+                document.getElementById('username').value = 'Mentor Anton (Ментор)';
+                document.getElementById('dev-role-switcher')?.classList.remove('hidden');
+                syncLobbyDisplayInfo();
+                return;
+            }
+
+            document.getElementById('display-room-name').textContent = roomVal || 'room-1';
+
+            const match = fullUserVal.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+            const pureName = match ? match[1].trim() : fullUserVal;
+            const roleLabel = match ? match[2].trim() : (isMentorIdentity(fullUserVal) ? 'Ментор' : 'Студент');
+
+            document.getElementById('display-user-name').textContent = pureName;
+            const roleBadge = document.getElementById('display-user-role');
+            roleBadge.textContent = roleLabel;
+
+            if (isMentorIdentity(fullUserVal)) {
+                roleBadge.className = "text-xs font-bold px-2.5 py-0.5 rounded-lg bg-orange-500/15 text-orange-600 dark:text-orange-400";
+            } else {
+                roleBadge.className = "text-xs font-bold px-2.5 py-0.5 rounded-lg bg-blue-500/15 text-blue-600 dark:text-blue-400";
+            }
+        }
+
+        async function populateMediaDevices() {
+            if (!navigator.mediaDevices?.enumerateDevices) return;
+            try {
+                const devices = await navigator.mediaDevices.enumerateDevices();
+                const audioSelect = document.getElementById('audio-input-select');
+                const videoSelect = document.getElementById('video-input-select');
+                const prevAudio = audioSelect.value;
+                const prevVideo = videoSelect.value;
+
+                audioSelect.innerHTML = '';
+                videoSelect.innerHTML = '';
+
+                let micIdx = 1, camIdx = 1;
+                devices.forEach(dev => {
+                    if (dev.kind === 'audioinput') {
+                        const opt = document.createElement('option');
+                        opt.value = dev.deviceId;
+                        opt.textContent = dev.label || `Мікрофон ${micIdx++}`;
+                        audioSelect.appendChild(opt);
+                    } else if (dev.kind === 'videoinput') {
+                        const opt = document.createElement('option');
+                        opt.value = dev.deviceId;
+                        opt.textContent = dev.label || `Камера ${camIdx++}`;
+                        videoSelect.appendChild(opt);
+                    }
+                });
+
+                if (prevAudio) audioSelect.value = prevAudio;
+                if (prevVideo) videoSelect.value = prevVideo;
+            } catch (e) { }
+        }
+
+        function startMicLevelMeter(stream) {
+            stopMicLevelMeter();
+            if (!stream || stream.getAudioTracks().length === 0) return;
+            try {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                const source = audioCtx.createMediaStreamSource(stream);
+                const analyser = audioCtx.createAnalyser();
+                analyser.fftSize = 256;
+                source.connect(analyser);
+                const data = new Uint8Array(analyser.frequencyBinCount);
+
+                const b1 = document.getElementById('mic-bar-1');
+                const b2 = document.getElementById('mic-bar-2');
+                const b3 = document.getElementById('mic-bar-3');
+
+                micMeterInterval = setInterval(() => {
+                    if (!previewMicEnabled) {
+                        b1.style.height = '4px'; b2.style.height = '4px'; b3.style.height = '4px';
+                        return;
+                    }
+                    analyser.getByteFrequencyData(data);
+                    let sum = 0;
+                    for (let i = 0; i < data.length; i++) sum += data[i];
+                    const avg = sum / data.length;
+
+                    b1.style.height = Math.min(12, Math.max(4, avg * 0.25)) + 'px';
+                    b2.style.height = Math.min(12, Math.max(4, avg * 0.4)) + 'px';
+                    b3.style.height = Math.min(12, Math.max(4, avg * 0.2)) + 'px';
+                }, 80);
+            } catch (e) { }
+        }
+
+        function stopMicLevelMeter() {
+            if (micMeterInterval) { clearInterval(micMeterInterval); micMeterInterval = null; }
+            if (audioCtx) { audioCtx.close().catch(() => { }); audioCtx = null; }
+        }
+
+        async function initPreviewMedia() {
+            stopMicLevelMeter();
+            if (rawCameraStream) {
+                rawCameraStream.getTracks().forEach(t => t.stop());
+                rawCameraStream = null;
+            }
+
+            const audioId = document.getElementById('audio-input-select')?.value;
+            const videoId = document.getElementById('video-input-select')?.value;
+
+            const constraints = {
+                audio: audioId ? { deviceId: { exact: audioId } } : true,
+                video: videoId ? { deviceId: { exact: videoId }, width: { ideal: 1280 }, height: { ideal: 720 } } : { width: { ideal: 1280 }, height: { ideal: 720 } }
+            };
+
+            try {
+                rawCameraStream = await navigator.mediaDevices.getUserMedia(constraints);
+            } catch (err) {
+                try {
+                    rawCameraStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+                    previewCamEnabled = false;
+                } catch (err2) {
+                    previewCamEnabled = false;
+                    previewMicEnabled = false;
+                }
+            }
+
+            if (rawCameraStream) {
+                const videoEl = document.getElementById('raw-camera-video');
+                videoEl.srcObject = rawCameraStream;
+                await videoEl.play().catch(() => { });
+
+                rawCameraStream.getAudioTracks().forEach(t => t.enabled = previewMicEnabled);
+                rawCameraStream.getVideoTracks().forEach(t => t.enabled = previewCamEnabled);
+                if (rawCameraStream.getVideoTracks().length === 0) previewCamEnabled = false;
+                if (rawCameraStream.getAudioTracks().length === 0) previewMicEnabled = false;
+
+                await populateMediaDevices();
+                startMicLevelMeter(rawCameraStream);
+                startCanvasRenderLoop();
+            }
+            updatePreviewButtonsUI();
+        }
+
+        function togglePreviewAudio() {
+            previewMicEnabled = !previewMicEnabled;
+            if (rawCameraStream) {
+                rawCameraStream.getAudioTracks().forEach(t => t.enabled = previewMicEnabled);
+            }
+            updatePreviewButtonsUI();
+        }
+
+        function togglePreviewVideo() {
+            previewCamEnabled = !previewCamEnabled;
+            if (rawCameraStream) {
+                rawCameraStream.getVideoTracks().forEach(t => t.enabled = previewCamEnabled);
+            }
+            updatePreviewButtonsUI();
+        }
+
+        async function changePreviewDevice() {
+            await initPreviewMedia();
+            if (room && room.localParticipant) {
+                const audioId = document.getElementById('audio-input-select')?.value;
+                if (previewMicEnabled) {
+                    await room.localParticipant.setMicrophoneEnabled(true, audioId ? { deviceId: audioId } : undefined);
+                }
+            }
+        }
+
+        function updatePreviewButtonsUI() {
+            const micBtn = document.getElementById('preview-mic-btn');
+            const micIcon = document.getElementById('preview-mic-icon');
+            const micIndIcon = document.getElementById('preview-mic-indicator-icon');
+
+            if (previewMicEnabled) {
+                micBtn.className = "w-12 h-12 rounded-full bg-slate-900/85 hover:bg-slate-800 text-white border border-slate-600/80 flex items-center justify-center text-base transition-all cursor-pointer shadow-lg";
+                micIcon.className = "fa-solid fa-microphone";
+                micIndIcon.className = "fa-solid fa-microphone text-emerald-400 text-xs";
+            } else {
+                micBtn.className = "w-12 h-12 rounded-full bg-rose-600 hover:bg-rose-500 text-white border border-rose-400/50 flex items-center justify-center text-base transition-all cursor-pointer shadow-lg";
+                micIcon.className = "fa-solid fa-microphone-slash";
+                micIndIcon.className = "fa-solid fa-microphone-slash text-rose-400 text-xs";
+            }
+
+            const camBtn = document.getElementById('preview-cam-btn');
+            const camIcon = document.getElementById('preview-cam-icon');
+            const placeholder = document.getElementById('preview-video-off-placeholder');
+
+            if (previewCamEnabled) {
+                camBtn.className = "w-12 h-12 rounded-full bg-slate-900/85 hover:bg-slate-800 text-white border border-slate-600/80 flex items-center justify-center text-base transition-all cursor-pointer shadow-lg";
+                camIcon.className = "fa-solid fa-video";
+                placeholder.classList.add('hidden');
+            } else {
+                camBtn.className = "w-12 h-12 rounded-full bg-rose-600 hover:bg-rose-500 text-white border border-rose-400/50 flex items-center justify-center text-base transition-all cursor-pointer shadow-lg";
+                camIcon.className = "fa-solid fa-video-slash";
+                placeholder.classList.remove('hidden');
+            }
+        }
+
         (function () {
             if (localStorage.getItem('theme') === 'light') { document.documentElement.classList.remove('dark'); updateThemeBtn(false); }
             else { document.documentElement.classList.add('dark'); updateThemeBtn(true); }
+            const bUrl = document.getElementById('backend-url');
+            if (bUrl) bUrl.value = window.location.origin;
+
+            createPresetBackgrounds();
+
+            window.addEventListener('DOMContentLoaded', () => {
+                setTimeout(() => {
+                    syncLobbyDisplayInfo();
+                }, 0);
+                initPreviewMedia();
+            });
         })();
 
         const LK = window.LivekitClient || window.LiveKit || window.Livekit;
-        let room = null, currentUsername = "";
+        let room = null;
+        let currentUsername = "";
+        let isLocalMentor = false;
 
-        function setUser(name, role) { document.getElementById("username").value = name + " (" + role + ")"; }
+        // Стани окремих кімнат (Breakout Rooms)
+        let isBreakoutSessionOpen = false;
+        let breakoutStudents = new Set();
+        let isStudentInBreakout = false;
+        let activeBoxStudent = null;
+        let mentorInsideMyBox = null;
+
+        // Стани піднятих рук (Map<identity, timestamp>)
+        let raisedHandsMap = new Map();
+        let isLocalHandRaised = false;
+
+        // Стани чату (Загальний + Приватний 1-на-1 у пам'яті)
+        let activeChatTab = 'general'; // 'general' | 'private'
+        let privateChatsMap = new Map();
+
+        // Стани Бліцу
+        let isBlitzActive = false;
+        let studentBlitzSubmitted = false;
+        let defaultBlitzQuestions = [
+            "Переведіть маску, записану в десятковому вигляді, у префіксний: 255.255.255.192",
+            "Скільки IP-адрес доступно для хостів у мережі з префіксом маски /28?",
+            "Запишіть маску підмережі в десятковому вигляді для префікса /12",
+            "Переведіть маску 255.255.240.0 у префіксний вигляд",
+            "Скільки підмереж утворюється при поділі мережі /24 на підмережі з маскою /27?",
+            "Вкажіть broadcast-адресу для мережі 192.168.10.64/26",
+            "Запишіть маску в десятковому вигляді для префікса /30",
+            "Скільки адрес для хостів містить мережа з маскою 255.255.255.248?"
+        ];
+
+        function isMentorIdentity(identity) {
+            const lower = (identity || "").toLowerCase();
+            return lower.includes("ментор") || lower.includes("mentor");
+        }
+
+        function setUser(name, role) {
+            document.getElementById("username").value = name + " (" + role + ")";
+            syncLobbyDisplayInfo();
+        }
+
+        function getCleanId(identity, prefix = "participant-") {
+            try { return prefix + btoa(encodeURIComponent(identity)).replace(/=/g, ""); }
+            catch (e) { return prefix + (identity || "").replace(/[^a-zA-Z0-9]/g, "_"); }
+        }
+
+        function getMentorIdentityInRoom() {
+            if (!room) return null;
+            for (const p of room.remoteParticipants.values()) {
+                if (isMentorIdentity(p.identity)) return p.identity;
+            }
+            return null;
+        }
 
         async function connectToRoom() {
-            if (!LK) { alert("LiveKit not init"); return; }
+            if (!LK) { alert("LiveKit не ініціалізовано"); return; }
+            syncLobbyDisplayInfo();
             const backendUrl = document.getElementById("backend-url").value.trim();
             const roomName = document.getElementById("room-name").value.trim();
             const username = document.getElementById("username").value.trim();
             currentUsername = username;
+            isLocalMentor = isMentorIdentity(username);
+
+            const selectedAudioId = document.getElementById("audio-input-select")?.value;
 
             const btn = document.getElementById("connect-btn");
             btn.disabled = true;
             btn.innerHTML = '<i class="fa-solid fa-spinner animate-spin"></i> Підключення...';
 
+            stopMicLevelMeter();
+
             try {
-                const res = await fetch(backendUrl + "/api/token?room=" + encodeURIComponent(roomName) + "&username=" + encodeURIComponent(username));
+                const res = await fetch(
+                    backendUrl + "/api/token?room=" + encodeURIComponent(roomName) + "&username=" + encodeURIComponent(username),
+                    { headers: { "ngrok-skip-browser-warning": "true" } }
+                );
                 const data = await res.json();
-                room = new LK.Room();
-                room.on(LK.RoomEvent.TrackSubscribed, (t, p, part) => {
-                    if (t.kind === 'video') {
-                        appendVideoTrack(t, part.identity);
-                    } else {
-                        document.body.appendChild(t.attach());
+                room = new LK.Room({ adaptiveStream: true, dynacast: true });
+
+                room.on(LK.RoomEvent.TrackSubscribed, (track, pub, participant) => {
+                    routeRemoteTrack(track, pub, participant.identity);
+                    renderParticipantsList();
+                });
+
+                room.on(LK.RoomEvent.TrackPublished, () => {
+                    syncAllMediaSubscriptions();
+                    renderParticipantsList();
+                });
+
+                room.on(LK.RoomEvent.TrackMuted, () => renderParticipantsList());
+                room.on(LK.RoomEvent.TrackUnmuted, () => renderParticipantsList());
+
+                room.on(LK.RoomEvent.TrackUnsubscribed, (track, pub, participant) => {
+                    const isScreen = pub.source === LK.Track.Source.ScreenShare || track.source === 'screen_share';
+                    if (track.kind === 'video') {
+                        removeVideoTrack(participant.identity, isScreen);
+                    } else if (track.kind === 'audio') {
+                        const audioEl = document.getElementById(getCleanId(participant.identity, "audio-"));
+                        if (audioEl) audioEl.remove();
+                    }
+                    renderParticipantsList();
+                });
+
+                room.on(LK.RoomEvent.ActiveSpeakersChanged, (speakers) => {
+                    const activeIds = new Set(speakers.map(s => s.identity));
+                    updateActiveSpeakerBorders(activeIds);
+                });
+
+                room.on(LK.RoomEvent.ParticipantDisconnected, (participant) => {
+                    const identity = participant.identity;
+                    removeVideoTrack(identity, false);
+                    removeVideoTrack(identity, true);
+                    removeBreakoutCard(identity);
+                    breakoutStudents.delete(identity);
+                    raisedHandsMap.delete(identity);
+                    updateRaisedHandsUI();
+
+                    const audioEl = document.getElementById(getCleanId(identity, "audio-"));
+                    if (audioEl) audioEl.remove();
+
+                    if (activeBoxStudent === identity) {
+                        leaveStudentBox();
+                    }
+                    if (mentorInsideMyBox === identity) {
+                        mentorInsideMyBox = null;
+                        updateStudentBreakoutBanner();
+                    }
+                    checkMentorBreakoutVisibility();
+                    updateParticipantCount();
+                });
+
+                room.on(LK.RoomEvent.ParticipantConnected, (participant) => {
+                    updateParticipantCount();
+                    // Синхронізуємо стан піднятої руки з новим учасником
+                    if (isLocalHandRaised) {
+                        const handCmd = new TextEncoder().encode(JSON.stringify({
+                            type: "HAND_STATE",
+                            raised: true,
+                            ts: raisedHandsMap.get(currentUsername) || Date.now()
+                        }));
+                        room.localParticipant.publishData(handCmd, {
+                            reliable: true,
+                            topic: "interaction",
+                            destinationIdentities: [participant.identity]
+                        }).catch(() => { });
+                    }
+
+                    if (isLocalMentor && isBreakoutSessionOpen) {
+                        const cmd = new TextEncoder().encode(JSON.stringify({ type: "BREAKOUT_INVITE", mentor: currentUsername }));
+                        room.localParticipant.publishData(cmd, { reliable: true, topic: "breakout", destinationIdentities: [participant.identity] }).catch(() => { });
                     }
                 });
-                room.on(LK.RoomEvent.TrackUnsubscribed, (t, p, part) => { removeVideoTrack(part.identity); });
-                room.on(LK.RoomEvent.ParticipantDisconnected, (part) => { removeVideoTrack(part.identity); });
 
-                await room.connect(data.url, data.token);
-                await room.localParticipant.enableCameraAndMicrophone();
+                room.on(LK.RoomEvent.Connected, () => {
+                    updateParticipantCount();
+                });
+
+                room.on(LK.RoomEvent.LocalTrackPublished, (pub) => {
+                    const isScreen = pub.source === LK.Track.Source.ScreenShare;
+                    if (pub.track) {
+                        appendVideoTrack(pub.track, currentUsername + " (Ви)", isScreen);
+                    }
+                    renderParticipantsList();
+                });
+
+                room.on(LK.RoomEvent.LocalTrackUnpublished, (pub) => {
+                    const isScreen = pub.source === LK.Track.Source.ScreenShare;
+                    removeVideoTrack(currentUsername + " (Ви)", isScreen);
+                    renderParticipantsList();
+                });
+
+                room.on(LK.RoomEvent.DataReceived, (payload, participant, kind, topic) => {
+                    const senderIdentity = participant ? participant.identity : "";
+                    let dataObj = null;
+                    try {
+                        dataObj = JSON.parse(new TextDecoder().decode(payload));
+                    } catch (e) { return; }
+
+                    if (topic === 'chat') {
+                        appendChatMessage(dataObj, false);
+                        if (activeChatTab !== 'general') {
+                            document.getElementById('badge-unread-general')?.classList.remove('hidden');
+                        }
+                    }
+                    else if (topic === 'private-chat') {
+                        handleIncomingPrivateMessage(senderIdentity, dataObj);
+                    }
+                    else if (topic === 'interaction') {
+                        if (dataObj.type === 'HAND_STATE') {
+                            if (dataObj.raised) {
+                                raisedHandsMap.set(senderIdentity, dataObj.ts || Date.now());
+                            } else {
+                                raisedHandsMap.delete(senderIdentity);
+                            }
+                            updateRaisedHandsUI();
+                        } else if (dataObj.type === 'LOWER_ALL_HANDS') {
+                            raisedHandsMap.clear();
+                            if (isLocalHandRaised) {
+                                isLocalHandRaised = false;
+                                updateRaiseHandButtonUI();
+                            }
+                            updateRaisedHandsUI();
+                        } else if (dataObj.type === 'REACTION') {
+                            showFloatingReaction(dataObj.emoji, senderIdentity);
+                        }
+                    }
+                    else if (topic === 'control') {
+                        if (dataObj.type === 'ENTER_BOX' && !isLocalMentor) {
+                            mentorInsideMyBox = senderIdentity;
+                            updateStudentBreakoutBanner();
+                            updatePrivateChatVisibility();
+                            syncAllMediaSubscriptions();
+                        } else if (dataObj.type === 'LEAVE_BOX' && !isLocalMentor) {
+                            if (mentorInsideMyBox === senderIdentity) {
+                                mentorInsideMyBox = null;
+                                updateStudentBreakoutBanner();
+                                syncAllMediaSubscriptions();
+                            }
+                        } else if (dataObj.type === 'FORCE_MUTE' && !isLocalMentor) {
+                            if (room && room.localParticipant.isMicrophoneEnabled) {
+                                room.localParticipant.setMicrophoneEnabled(false).then(() => {
+                                    updateAudioButtonState(false);
+                                    renderParticipantsList();
+                                });
+                            }
+                        }
+                    }
+                    else if (topic === 'breakout') {
+                        if (dataObj.type === 'BREAKOUT_INVITE' && !isLocalMentor) {
+                            isBreakoutSessionOpen = true;
+                            if (!isStudentInBreakout) {
+                                document.getElementById("breakout-invite-banner").classList.remove("hidden");
+                            }
+                        }
+                        else if (dataObj.type === 'BREAKOUT_ENTERED') {
+                            handleStudentEnteredBreakout(senderIdentity);
+                        }
+                        else if (dataObj.type === 'BREAKOUT_LEFT') {
+                            handleStudentLeftBreakout(senderIdentity);
+                        }
+                        else if (dataObj.type === 'BREAKOUT_CLOSE' && !isLocalMentor) {
+                            handleBreakoutClosedForStudent();
+                        }
+                    }
+                    else if (topic === 'blitz') {
+                        if (dataObj.type === 'BLITZ_START' && !isLocalMentor) {
+                            openStudentBlitzModal(dataObj.questions || []);
+                        } else if (dataObj.type === 'BLITZ_STOP' && !isLocalMentor) {
+                            submitStudentBlitz(true);
+                        }
+                    }
+                });
+
+                await room.connect(data.url, data.token, { adaptiveStream: true, dynacast: true });
+
+                try {
+                    const histRes = await fetch(backendUrl + "/api/chat/history?room=" + encodeURIComponent(room.name), {
+                        headers: { "ngrok-skip-browser-warning": "true" }
+                    });
+                    const history = await histRes.json();
+                    if (Array.isArray(history)) {
+                        const chatList = document.getElementById("chat-messages");
+                        chatList.innerHTML = "";
+                        for (const histMsg of history) {
+                            appendChatMessage(histMsg, histMsg.sender === currentUsername);
+                        }
+                    }
+                } catch (histErr) {
+                    console.error("Failed to load chat history:", histErr);
+                }
+
+                if (previewMicEnabled) {
+                    try {
+                        await room.localParticipant.setMicrophoneEnabled(true, selectedAudioId ? { deviceId: selectedAudioId } : undefined);
+                    } catch (e) { }
+                }
+
+                if (previewCamEnabled && rawCameraStream && rawCameraStream.getVideoTracks().length > 0) {
+                    try {
+                        const canvas = document.getElementById('preview-canvas');
+                        processedVideoStream = canvas.captureStream(30);
+                        const canvasVideoTrack = processedVideoStream.getVideoTracks()[0];
+                        await room.localParticipant.publishTrack(canvasVideoTrack, {
+                            name: 'camera',
+                            source: LK.Track.Source.Camera
+                        });
+                    } catch (e) {
+                        await room.localParticipant.setCameraEnabled(true);
+                    }
+                }
 
                 document.getElementById("setup-card").classList.add("hidden");
                 document.getElementById("call-container").classList.remove("hidden");
+                document.getElementById("standard-call-view").classList.remove("hidden");
+                document.getElementById("standard-call-view").classList.add("flex");
+
+                if (isLocalMentor) {
+                    document.getElementById("mentor-blitz-btn").classList.remove("hidden");
+                    document.getElementById("mentor-breakout-toggle-btn").classList.remove("hidden");
+                    document.getElementById("lower-all-hands-btn").classList.remove("hidden");
+                    document.getElementById("mentor-mute-all-bar").classList.remove("hidden");
+                }
+
+                updateParticipantCount();
                 document.getElementById("current-room-label").textContent = "Кімната: " + room.name;
                 document.getElementById("current-user-label").innerHTML = '<i class="fa-solid fa-user-shield mr-1"></i> ' + username;
 
                 updateAudioButtonState(room.localParticipant.isMicrophoneEnabled);
-                updateVideoButtonState(room.localParticipant.isCameraEnabled);
+                updateVideoButtonState(previewCamEnabled);
 
                 for (const pub of room.localParticipant.videoTrackPublications.values()) {
-                    if (pub.track) appendVideoTrack(pub.track, username + " (Ви)");
+                    if (pub.track) {
+                        const isScreen = pub.source === LK.Track.Source.ScreenShare;
+                        appendVideoTrack(pub.track, username + " (Ви)", isScreen);
+                    }
                 }
             } catch (err) {
-                alert("Помилка: " + err.message);
+                alert("Помилка підключення: " + err.message);
                 btn.disabled = false;
-                btn.innerHTML = 'Підключитись до дзвінка';
+                btn.innerHTML = '<i class="fa-solid fa-right-to-bracket"></i> <span>Підключитись до дзвінка</span>';
+                initPreviewMedia();
             }
         }
 
-        function appendVideoTrack(track, identity) {
+        // --- ПІДНЯТТЯ РУКИ ТА РЕАКЦІЇ (GOOGLE MEET STYLE) ---
+
+        async function toggleRaiseHand() {
+            if (!room) return;
+            isLocalHandRaised = !isLocalHandRaised;
+            const ts = Date.now();
+
+            if (isLocalHandRaised) {
+                raisedHandsMap.set(currentUsername, ts);
+            } else {
+                raisedHandsMap.delete(currentUsername);
+            }
+
+            updateRaiseHandButtonUI();
+            updateRaisedHandsUI();
+
+            const payload = new TextEncoder().encode(JSON.stringify({
+                type: "HAND_STATE",
+                raised: isLocalHandRaised,
+                ts: ts
+            }));
+            await room.localParticipant.publishData(payload, { reliable: true, topic: "interaction" }).catch(() => { });
+        }
+
+        async function lowerAllHands() {
+            if (!room || !isLocalMentor) return;
+            raisedHandsMap.clear();
+            if (isLocalHandRaised) {
+                isLocalHandRaised = false;
+                updateRaiseHandButtonUI();
+            }
+            updateRaisedHandsUI();
+
+            const payload = new TextEncoder().encode(JSON.stringify({ type: "LOWER_ALL_HANDS" }));
+            await room.localParticipant.publishData(payload, { reliable: true, topic: "interaction" }).catch(() => { });
+        }
+
+        function updateRaiseHandButtonUI() {
+            const btn = document.getElementById("raise-hand-btn");
+            const text = document.getElementById("raise-hand-text");
+            if (!btn) return;
+            if (isLocalHandRaised) {
+                btn.className = "px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold rounded-xl transition-all flex items-center gap-2 cursor-pointer shadow-md";
+                if (text) text.textContent = "Опустити руку";
+            } else {
+                btn.className = "px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl transition-all flex items-center gap-2 cursor-pointer border border-slate-200 dark:border-slate-700 shadow-sm";
+                if (text) text.textContent = "Рука";
+            }
+        }
+
+        function updateRaisedHandsUI() {
+            const banner = document.getElementById("raised-hands-banner");
+            const listEl = document.getElementById("raised-hands-list");
+            if (!banner || !listEl) return;
+
+            // Сортуємо за часом підняття (хто перший підняв — той перший у черзі)
+            const sorted = Array.from(raisedHandsMap.entries()).sort((a, b) => a[1] - b[1]);
+
+            if (sorted.length === 0) {
+                banner.classList.add("hidden");
+            } else {
+                banner.classList.remove("hidden");
+                listEl.innerHTML = sorted.map(([identity], idx) => {
+                    const shortName = identity.replace(/\s*\([^)]+\)\s*$/, '').trim();
+                    return `<span class="px-2.5 py-1 rounded-xl bg-amber-500/20 text-amber-800 dark:text-amber-200 font-semibold border border-amber-500/30">${idx + 1}. ✋ ${escapeHtml(shortName)}</span>`;
+                }).join("");
+            }
+
+            // Оновлюємо бейдж ✋ на відеокартках учасників
+            document.querySelectorAll('[data-participant-identity]').forEach(tile => {
+                const identity = tile.getAttribute('data-participant-identity');
+                const isScreen = tile.getAttribute('data-is-screen') === 'true';
+                if (isScreen) return;
+
+                const badge = tile.querySelector('.hand-raised-badge');
+                if (raisedHandsMap.has(identity)) {
+                    badge?.classList.remove('hidden');
+                    tile.classList.add('border-amber-400');
+                } else {
+                    badge?.classList.add('hidden');
+                    tile.classList.remove('border-amber-400');
+                }
+            });
+
+            renderParticipantsList();
+        }
+
+        function toggleReactionsMenu() {
+            const popover = document.getElementById("reactions-popover");
+            if (popover) popover.classList.toggle("hidden");
+        }
+
+        async function sendReaction(emoji) {
+            document.getElementById("reactions-popover")?.classList.add("hidden");
+            if (!room) return;
+
+            showFloatingReaction(emoji, currentUsername + " (Ви)");
+
+            const payload = new TextEncoder().encode(JSON.stringify({
+                type: "REACTION",
+                emoji: emoji
+            }));
+            await room.localParticipant.publishData(payload, { reliable: false, topic: "interaction" }).catch(() => { });
+        }
+
+        function showFloatingReaction(emoji, senderIdentity) {
+            const layer = document.getElementById("floating-reactions-layer");
+            if (!layer) return;
+
+            const shortName = (senderIdentity || "Учасник").replace(/\s*\([^)]+\)\s*$/, '').trim();
+            const bubble = document.createElement("div");
+            bubble.className = "reaction-bubble flex items-center gap-2 bg-slate-900/85 backdrop-blur-md text-white px-3.5 py-2 rounded-full shadow-xl border border-slate-700/80";
+            bubble.innerHTML = `<span class="text-2xl leading-none">${emoji}</span><span class="text-xs font-semibold text-slate-200">${escapeHtml(shortName)}</span>`;
+
+            layer.appendChild(bubble);
+            setTimeout(() => bubble.remove(), 3300);
+        }
+
+        // --- ПАНЕЛЬ УЧАСНИКІВ (PEOPLE DRAWER) ТА МОДЕРАЦІЯ ЗВУКУ ---
+
+        function switchSidebarView(view) {
+            const tabChat = document.getElementById('sidebar-tab-chat');
+            const tabPeople = document.getElementById('sidebar-tab-people');
+            const chatBox = document.getElementById('sidebar-chat-container');
+            const peopleBox = document.getElementById('sidebar-people-container');
+            const tabsBar = document.getElementById('chat-tabs-bar');
+
+            if (view === 'people') {
+                tabPeople.className = "flex-1 py-1.5 px-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 bg-[#f37021] text-white shadow-sm";
+                tabChat.className = "flex-1 py-1.5 px-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700";
+                chatBox.classList.add('hidden');
+                tabsBar.classList.add('hidden');
+                peopleBox.classList.remove('hidden');
+                peopleBox.classList.add('flex');
+                renderParticipantsList();
+            } else {
+                tabChat.className = "flex-1 py-1.5 px-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 bg-[#f37021] text-white shadow-sm";
+                tabPeople.className = "flex-1 py-1.5 px-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700";
+                peopleBox.classList.add('hidden');
+                peopleBox.classList.remove('flex');
+                chatBox.classList.remove('hidden');
+                if (getActivePrivatePeer()) tabsBar.classList.remove('hidden');
+            }
+        }
+
+        function openParticipantsDrawer() {
+            const panel = document.getElementById("chat-panel");
+            panel.classList.remove("hidden");
+            panel.classList.add("flex");
+            switchSidebarView('people');
+        }
+
+        async function muteRemoteParticipant(identity) {
+            if (!room || !isLocalMentor) return;
+            const payload = new TextEncoder().encode(JSON.stringify({ type: "FORCE_MUTE" }));
+            await room.localParticipant.publishData(payload, {
+                reliable: true,
+                topic: "control",
+                destinationIdentities: [identity]
+            }).catch(() => { });
+        }
+
+        async function muteAllParticipants() {
+            if (!room || !isLocalMentor) return;
+            const payload = new TextEncoder().encode(JSON.stringify({ type: "FORCE_MUTE" }));
+            await room.localParticipant.publishData(payload, {
+                reliable: true,
+                topic: "control"
+            }).catch(() => { });
+        }
+
+        function renderParticipantsList() {
+            const list = document.getElementById("participants-list");
+            if (!list || !room) return;
+
+            const all = [
+                {
+                    identity: currentUsername,
+                    isLocal: true,
+                    isMicOn: room.localParticipant.isMicrophoneEnabled,
+                    inBreakout: isStudentInBreakout
+                }
+            ];
+
+            for (const p of room.remoteParticipants.values()) {
+                all.push({
+                    identity: p.identity,
+                    isLocal: false,
+                    isMicOn: p.isMicrophoneEnabled,
+                    inBreakout: breakoutStudents.has(p.identity)
+                });
+            }
+
+            // Підняті руки піднімаємо на початок списку
+            all.sort((a, b) => {
+                const aHand = raisedHandsMap.has(a.identity) ? 1 : 0;
+                const bHand = raisedHandsMap.has(b.identity) ? 1 : 0;
+                if (aHand !== bHand) return bHand - aHand;
+                return a.identity.localeCompare(b.identity);
+            });
+
+            list.innerHTML = all.map(item => {
+                const isMentor = isMentorIdentity(item.identity);
+                const hasHand = raisedHandsMap.has(item.identity);
+                const shortName = item.identity.replace(/\s*\([^)]+\)\s*$/, '').trim();
+
+                return `
+                    <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <div class="w-7 h-7 rounded-full ${isMentor ? 'bg-[#f37021]/15 text-[#f37021]' : 'bg-blue-500/15 text-blue-500'} flex items-center justify-center text-xs font-bold shrink-0">
+                                ${escapeHtml(shortName.charAt(0).toUpperCase())}
+                            </div>
+                            <div class="min-w-0">
+                                <div class="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                    ${escapeHtml(shortName)}${item.isLocal ? ' (Ви)' : ''}
+                                </div>
+                                <div class="flex items-center gap-1.5 text-[10px] text-slate-400">
+                                    <span>${isMentor ? 'Ментор' : 'Студент'}</span>
+                                    ${item.inBreakout ? '<span class="text-amber-500 font-semibold">• Окрема кімната</span>' : ''}
+                                </div>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            ${hasHand ? '<span title="Рука піднята" class="text-sm animate-bounce">✋</span>' : ''}
+                            ${isLocalMentor && !item.isLocal && item.isMicOn
+                        ? `<button type="button" onclick="muteRemoteParticipant('${escapeHtml(item.identity).replace(/'/g, "\\'")}')" title="Вимкнути мікрофон студенту" class="w-7 h-7 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-500 hover:text-white flex items-center justify-center text-xs cursor-pointer transition-all"><i class="fa-solid fa-microphone-slash"></i></button>`
+                        : `<span class="w-7 h-7 flex items-center justify-center text-xs ${item.isMicOn ? 'text-emerald-500' : 'text-rose-500'}"><i class="fa-solid ${item.isMicOn ? 'fa-microphone' : 'fa-microphone-slash'}"></i></span>`
+                    }
+                        </div>
+                    </div>
+                `;
+            }).join("");
+        }
+
+        // --- ПІДСВІЧУВАННЯ РАМКИ АКТИВНОГО МОВЦЯ (GOOGLE MEET STYLE) ---
+        function updateActiveSpeakerBorders(activeSpeakerIdentities) {
+            document.querySelectorAll('[data-participant-identity]').forEach(tile => {
+                const identity = tile.getAttribute('data-participant-identity');
+                const isScreen = tile.getAttribute('data-is-screen') === 'true';
+                if (isScreen) return;
+
+                const isSpeaking = activeSpeakerIdentities.has(identity);
+                if (isSpeaking) {
+                    tile.classList.remove('border-slate-300', 'dark:border-slate-700');
+                    tile.classList.add('border-sky-400', 'ring-4', 'ring-sky-400/35');
+                } else {
+                    tile.classList.remove('border-sky-400', 'ring-4', 'ring-sky-400/35');
+                    tile.classList.add('border-slate-300', 'dark:border-slate-700');
+                }
+            });
+        }
+
+        // --- ПРИВАТНИЙ ЧАТ КІМНАТИ 1-НА-1 (БЕЗ ЗБЕРЕЖЕННЯ НА СЕРВЕР) ---
+
+        function getActivePrivatePeer() {
+            if (isLocalMentor) {
+                return activeBoxStudent;
+            } else if (isStudentInBreakout) {
+                return mentorInsideMyBox || getMentorIdentityInRoom();
+            }
+            return null;
+        }
+
+        function updatePrivateChatVisibility() {
+            const tabsBar = document.getElementById('chat-tabs-bar');
+            const privateLabel = document.getElementById('tab-private-label');
+            const peer = getActivePrivatePeer();
+
+            if (peer) {
+                tabsBar.classList.remove('hidden');
+                const shortName = peer.replace(/\s*\([^)]+\)\s*$/, '').trim();
+                privateLabel.textContent = isLocalMentor ? `Приватний: ${shortName}` : 'Приватний (1-на-1)';
+                renderPrivateChatMessages(peer);
+                switchChatTab('private');
+            } else {
+                tabsBar.classList.add('hidden');
+                switchChatTab('general');
+            }
+        }
+
+        function switchChatTab(tab) {
+            const peer = getActivePrivatePeer();
+            if (tab === 'private' && !peer) tab = 'general';
+            activeChatTab = tab;
+
+            const tabGen = document.getElementById('tab-general-chat');
+            const tabPriv = document.getElementById('tab-private-chat');
+            const listGen = document.getElementById('chat-messages');
+            const listPriv = document.getElementById('private-chat-messages');
+            const input = document.getElementById('chat-input');
+            const attachBtn = document.getElementById('chat-attach-btn');
+
+            if (tab === 'private') {
+                tabPriv.className = "flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 bg-indigo-600 text-white shadow-sm truncate";
+                tabGen.className = "flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700";
+
+                listGen.classList.add('hidden');
+                listPriv.classList.remove('hidden');
+                listPriv.classList.add('flex');
+
+                document.getElementById('badge-unread-private')?.classList.add('hidden');
+                document.getElementById('chat-toggle-unread')?.classList.add('hidden');
+
+                input.placeholder = "Приватне повідомлення (не зберігається)...";
+                attachBtn.classList.add('hidden');
+                listPriv.scrollTop = listPriv.scrollHeight;
+            } else {
+                tabGen.className = "flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 bg-[#f37021] text-white shadow-sm";
+                tabPriv.className = "flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700 truncate";
+
+                listPriv.classList.add('hidden');
+                listPriv.classList.remove('flex');
+                listGen.classList.remove('hidden');
+
+                document.getElementById('badge-unread-general')?.classList.add('hidden');
+                document.getElementById('chat-toggle-unread')?.classList.add('hidden');
+
+                input.placeholder = "Введіть повідомлення...";
+                attachBtn.classList.remove('hidden');
+                listGen.scrollTop = listGen.scrollHeight;
+            }
+        }
+
+        function handleIncomingPrivateMessage(senderIdentity, msgObj) {
+            if (!senderIdentity || !msgObj) return;
+            if (!privateChatsMap.has(senderIdentity)) {
+                privateChatsMap.set(senderIdentity, []);
+            }
+            privateChatsMap.get(senderIdentity).push({
+                sender: msgObj.sender || senderIdentity,
+                text: msgObj.text,
+                time: msgObj.time || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                isLocal: false
+            });
+
+            const activePeer = getActivePrivatePeer();
+            if (activePeer === senderIdentity) {
+                renderPrivateChatMessages(senderIdentity);
+            }
+
+            const chatPanel = document.getElementById('chat-panel');
+            const isPanelHidden = chatPanel.classList.contains('hidden') && window.innerWidth < 1024;
+            if (activeChatTab !== 'private' || isPanelHidden) {
+                document.getElementById('badge-unread-private')?.classList.remove('hidden');
+                document.getElementById('chat-toggle-unread')?.classList.remove('hidden');
+            }
+        }
+
+        function renderPrivateChatMessages(peerIdentity) {
+            const list = document.getElementById('private-chat-messages');
+            const hint = document.getElementById('private-chat-empty-hint');
+            if (!list) return;
+
+            Array.from(list.children).forEach(child => {
+                if (child.id !== 'private-chat-empty-hint') child.remove();
+            });
+
+            const messages = privateChatsMap.get(peerIdentity) || [];
+            if (messages.length === 0) {
+                hint?.classList.remove('hidden');
+                return;
+            }
+            hint?.classList.add('hidden');
+
+            messages.forEach(msg => {
+                const item = document.createElement("div");
+                item.className = "flex flex-col gap-1 p-2.5 rounded-xl text-xs " +
+                    (msg.isLocal
+                        ? "bg-indigo-500/15 text-indigo-950 dark:text-indigo-100 border border-indigo-500/30 self-end max-w-[90%]"
+                        : "bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 self-start max-w-[90%]");
+
+                const header = document.createElement("div");
+                header.className = "flex justify-between items-center gap-3 font-semibold opacity-75 text-[10px]";
+                header.innerHTML = `<span>${escapeHtml(msg.sender)}${msg.isLocal ? ' (Ви)' : ''}</span><span>${msg.time || ''}</span>`;
+                item.appendChild(header);
+
+                const body = document.createElement("div");
+                body.className = "break-words whitespace-pre-wrap";
+                body.textContent = msg.text;
+                item.appendChild(body);
+
+                list.appendChild(item);
+            });
+
+            list.scrollTop = list.scrollHeight;
+        }
+
+        async function sendPrivateMessage(text) {
+            const peer = getActivePrivatePeer();
+            if (!peer || !room || !text) return;
+
+            const msg = {
+                sender: currentUsername,
+                text: text,
+                time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            };
+
+            const payload = new TextEncoder().encode(JSON.stringify(msg));
+            await room.localParticipant.publishData(payload, {
+                reliable: true,
+                topic: 'private-chat',
+                destinationIdentities: [peer]
+            });
+
+            if (!privateChatsMap.has(peer)) {
+                privateChatsMap.set(peer, []);
+            }
+            privateChatsMap.get(peer).push({ ...msg, isLocal: true });
+            renderPrivateChatMessages(peer);
+        }
+
+        // --- ЛОГІКА БЛІЦУ ---
+
+        function openMentorBlitzSetup() {
+            if (!isLocalMentor) return;
+            const list = document.getElementById("mentor-blitz-questions-list");
+            list.innerHTML = "";
+            defaultBlitzQuestions.forEach((q, idx) => renderMentorQuestionRow(q, idx + 1));
+            document.getElementById("mentor-blitz-modal").classList.remove("hidden");
+        }
+
+        function closeMentorBlitzSetup() {
+            document.getElementById("mentor-blitz-modal").classList.add("hidden");
+        }
+
+        function renderMentorQuestionRow(text = "", index = 1) {
+            const list = document.getElementById("mentor-blitz-questions-list");
+            const row = document.createElement("div");
+            row.className = "flex items-center gap-2.5 blitz-q-row";
+            row.innerHTML = `
+                <span class="w-6 text-xs font-bold text-slate-400 text-right blitz-q-num">${index}.</span>
+                <input type="text" value="${escapeHtml(text)}" placeholder="Введіть текст запитання..."
+                    class="flex-1 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-indigo-500 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-slate-200 outline-none blitz-q-input">
+                <button type="button" onclick="removeMentorBlitzQuestion(this)" title="Видалити запитання"
+                    class="p-2 text-slate-400 hover:text-rose-500 cursor-pointer">
+                    <i class="fa-solid fa-trash-can text-xs"></i>
+                </button>
+            `;
+            list.appendChild(row);
+        }
+
+        function addMentorBlitzQuestion() {
+            const count = document.querySelectorAll("#mentor-blitz-questions-list .blitz-q-row").length;
+            renderMentorQuestionRow("", count + 1);
+        }
+
+        function removeMentorBlitzQuestion(btn) {
+            const rows = document.querySelectorAll("#mentor-blitz-questions-list .blitz-q-row");
+            if (rows.length <= 1) return;
+            btn.closest(".blitz-q-row").remove();
+            document.querySelectorAll("#mentor-blitz-questions-list .blitz-q-num").forEach((el, i) => {
+                el.textContent = (i + 1) + ".";
+            });
+        }
+
+        async function launchBlitzToStudents() {
+            if (!room || !isLocalMentor) return;
+            const inputs = document.querySelectorAll("#mentor-blitz-questions-list .blitz-q-input");
+            const questions = Array.from(inputs)
+                .map(inp => inp.value.trim())
+                .filter(val => val.length > 0);
+
+            if (questions.length === 0) {
+                alert("Додайте хоча б одне запитання!");
+                return;
+            }
+
+            defaultBlitzQuestions = [...questions];
+
+            try {
+                const payload = new TextEncoder().encode(JSON.stringify({
+                    type: "BLITZ_START",
+                    mentor: currentUsername,
+                    questions: questions
+                }));
+                await room.localParticipant.publishData(payload, { reliable: true, topic: "blitz" });
+
+                isBlitzActive = true;
+                closeMentorBlitzSetup();
+                document.getElementById("mentor-blitz-btn").classList.add("hidden");
+                document.getElementById("mentor-blitz-stop-btn").classList.remove("hidden");
+            } catch (err) {
+                alert("Не вдалося запустити бліц: " + err.message);
+            }
+        }
+
+        async function stopBlitzForAll() {
+            if (!room || !isLocalMentor) return;
+            try {
+                const payload = new TextEncoder().encode(JSON.stringify({
+                    type: "BLITZ_STOP",
+                    mentor: currentUsername
+                }));
+                await room.localParticipant.publishData(payload, { reliable: true, topic: "blitz" });
+
+                isBlitzActive = false;
+                document.getElementById("mentor-blitz-stop-btn").classList.add("hidden");
+                document.getElementById("mentor-blitz-btn").classList.remove("hidden");
+            } catch (err) {
+                alert("Не вдалося закрити бліц: " + err.message);
+            }
+        }
+
+        function openStudentBlitzModal(questions) {
+            if (isLocalMentor || !Array.isArray(questions) || questions.length === 0) return;
+            studentBlitzSubmitted = false;
+
+            const container = document.getElementById("student-blitz-questions-list");
+            container.innerHTML = "";
+
+            questions.forEach((qText, idx) => {
+                const block = document.createElement("div");
+                block.className = "flex flex-col gap-1.5 bg-slate-50 dark:bg-slate-900/60 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800";
+                block.innerHTML = `
+                    <label class="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        <span class="text-indigo-500 font-bold mr-1">${idx + 1}.</span> ${escapeHtml(qText)}
+                    </label>
+                    <input type="text" data-q-num="${idx + 1}" placeholder="Ваша відповідь..."
+                        class="student-blitz-answer w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-[#f37021] rounded-xl px-3.5 py-2 text-xs text-slate-900 dark:text-slate-200 outline-none">
+                `;
+                container.appendChild(block);
+            });
+
+            document.getElementById("student-blitz-modal").classList.remove("hidden");
+            const firstInput = container.querySelector("input");
+            if (firstInput) firstInput.focus();
+        }
+
+        async function submitStudentBlitz(isForced = false) {
+            if (studentBlitzSubmitted) return;
+            const modal = document.getElementById("student-blitz-modal");
+            if (modal.classList.contains("hidden")) return;
+
+            studentBlitzSubmitted = true;
+
+            const inputs = document.querySelectorAll("#student-blitz-questions-list .student-blitz-answer");
+            const lines = [];
+            inputs.forEach((inp) => {
+                const num = inp.getAttribute("data-q-num");
+                const ans = inp.value.trim() || "—";
+                lines.push(`${num}: ${ans}`);
+            });
+
+            modal.classList.add("hidden");
+
+            const header = isForced ? "⚡ Бліц (час вийшов):" : "⚡ Бліц:";
+            const formattedMessage = header + "\n" + lines.join("\n");
+
+            await sendTextToChat(formattedMessage);
+        }
+
+        // --- ЦЕНТРАЛЬНИЙ МАРШРУТИЗАТОР МЕДІА ТА ІЗОЛЯЦІЇ ---
+
+        function routeRemoteTrack(track, pub, identity) {
+            const isScreen = pub.source === LK.Track.Source.ScreenShare || track.source === 'screen_share';
+
+            if (isLocalMentor) {
+                if (activeBoxStudent) {
+                    if (identity === activeBoxStudent) {
+                        if (track.kind === 'video') {
+                            pub.setVideoQuality(LK.VideoQuality.HIGH);
+                            appendVideoTrack(track, identity, isScreen);
+                            if (isScreen && breakoutStudents.has(identity)) {
+                                appendBreakoutCard(track, identity, pub);
+                            }
+                        } else if (track.kind === 'audio') {
+                            attachAudioTrack(track, identity);
+                        }
+                        return;
+                    }
+
+                    if (breakoutStudents.has(identity)) {
+                        if (isScreen && track.kind === 'video') {
+                            pub.setVideoQuality(LK.VideoQuality.LOW);
+                            appendBreakoutCard(track, identity, pub);
+                        } else {
+                            pub.setSubscribed(false);
+                        }
+                        return;
+                    }
+
+                    if (track.kind === 'video') {
+                        appendVideoTrack(track, identity, isScreen);
+                    } else {
+                        pub.setSubscribed(false);
+                    }
+                    return;
+                }
+
+                if (breakoutStudents.has(identity)) {
+                    if (isScreen && track.kind === 'video') {
+                        pub.setVideoQuality(LK.VideoQuality.LOW);
+                        appendBreakoutCard(track, identity, pub);
+                    } else {
+                        pub.setSubscribed(false);
+                    }
+                } else {
+                    if (track.kind === 'video') {
+                        appendVideoTrack(track, identity, isScreen);
+                    } else if (track.kind === 'audio') {
+                        attachAudioTrack(track, identity);
+                    }
+                }
+                return;
+            }
+
+            if (isStudentInBreakout) {
+                if (mentorInsideMyBox && identity === mentorInsideMyBox) {
+                    if (track.kind === 'video') {
+                        appendVideoTrack(track, identity, isScreen);
+                    } else if (track.kind === 'audio') {
+                        attachAudioTrack(track, identity);
+                    }
+                } else {
+                    pub.setSubscribed(false);
+                }
+                return;
+            }
+
+            if (breakoutStudents.has(identity)) {
+                pub.setSubscribed(false);
+                return;
+            }
+
+            if (track.kind === 'video') {
+                appendVideoTrack(track, identity, isScreen);
+            } else if (track.kind === 'audio') {
+                attachAudioTrack(track, identity);
+            }
+        }
+
+        function syncAllMediaSubscriptions() {
+            if (!room) return;
+
+            for (const p of room.remoteParticipants.values()) {
+                const identity = p.identity;
+                let allowVideo = false;
+                let allowScreenOnly = false;
+                let allowAudio = false;
+
+                if (isLocalMentor) {
+                    if (activeBoxStudent) {
+                        if (identity === activeBoxStudent) {
+                            allowVideo = true;
+                            allowAudio = true;
+                        } else if (breakoutStudents.has(identity)) {
+                            allowScreenOnly = true;
+                            allowAudio = false;
+                        } else {
+                            allowVideo = true;
+                            allowAudio = false;
+                        }
+                    } else {
+                        if (breakoutStudents.has(identity)) {
+                            allowScreenOnly = true;
+                            allowAudio = false;
+                        } else {
+                            allowVideo = true;
+                            allowAudio = true;
+                        }
+                    }
+                } else {
+                    if (isStudentInBreakout) {
+                        const isMyMentor = mentorInsideMyBox && identity === mentorInsideMyBox;
+                        allowVideo = isMyMentor;
+                        allowAudio = isMyMentor;
+                    } else {
+                        const isInGeneral = !breakoutStudents.has(identity);
+                        allowVideo = isInGeneral;
+                        allowAudio = isInGeneral;
+                    }
+                }
+
+                if (!allowVideo && !allowScreenOnly) {
+                    removeVideoTrack(identity, false);
+                    removeVideoTrack(identity, true);
+                }
+                if (!allowAudio) {
+                    const audioEl = document.getElementById(getCleanId(identity, "audio-"));
+                    if (audioEl) audioEl.remove();
+                }
+
+                for (const pub of p.trackPublications.values()) {
+                    const isScreen = pub.source === LK.Track.Source.ScreenShare;
+                    let shouldSub = false;
+
+                    if (pub.kind === 'audio') {
+                        shouldSub = allowAudio;
+                    } else if (pub.kind === 'video') {
+                        shouldSub = allowVideo || (allowScreenOnly && isScreen);
+                    }
+
+                    pub.setSubscribed(shouldSub);
+
+                    if (shouldSub && pub.track) {
+                        routeRemoteTrack(pub.track, pub, identity);
+                    }
+                }
+            }
+        }
+
+        function attachAudioTrack(track, identity) {
+            const audioId = getCleanId(identity, "audio-");
+            let audioEl = document.getElementById(audioId);
+            if (audioEl) audioEl.remove();
+            audioEl = track.attach();
+            audioEl.id = audioId;
+            document.body.appendChild(audioEl);
+        }
+
+        // --- ЛОГІКА ОКРЕМИХ КІМНАТ (BREAKOUT ROOMS) ---
+
+        async function createBreakoutRooms() {
+            if (!room || !isLocalMentor) return;
+            try {
+                isBreakoutSessionOpen = true;
+                const cmd = new TextEncoder().encode(JSON.stringify({ type: "BREAKOUT_INVITE", mentor: currentUsername }));
+                await room.localParticipant.publishData(cmd, { reliable: true, topic: "breakout" });
+                document.getElementById("mentor-breakout-toggle-btn").classList.add("hidden");
+                document.getElementById("mentor-breakout-close-btn").classList.remove("hidden");
+                alert("✅ Запрошення надіслано! Нижня сітка окремих кімнат відкриється, щойно зайде перший студент.");
+            } catch (err) {
+                alert("Не вдалося надіслати запрошення: " + err.message);
+            }
+        }
+
+        async function acceptBreakoutRoom() {
+            if (!room) return;
+            try {
+                if (!room.localParticipant.isScreenShareEnabled) {
+                    await room.localParticipant.setScreenShareEnabled(true, { audio: true, selfBrowserSurface: "include" });
+                    updateScreenShareButtonState(true);
+                }
+
+                isStudentInBreakout = true;
+                mentorInsideMyBox = null;
+                document.getElementById("breakout-invite-banner").classList.add("hidden");
+                document.getElementById("student-in-breakout-banner").classList.remove("hidden");
+                updateStudentBreakoutBanner();
+                updatePrivateChatVisibility();
+                renderParticipantsList();
+
+                syncAllMediaSubscriptions();
+
+                const cmd = new TextEncoder().encode(JSON.stringify({ type: "BREAKOUT_ENTERED" }));
+                await room.localParticipant.publishData(cmd, { reliable: true, topic: "breakout" });
+            } catch (err) {
+                alert("Для переходу в окрему кімнату потрібно дозволити демонстрацію екрана: " + err.message);
+            }
+        }
+
+        async function leaveBreakoutRoomAsStudent() {
+            if (!room) return;
+            isStudentInBreakout = false;
+            mentorInsideMyBox = null;
+
+            if (room.localParticipant.isScreenShareEnabled) {
+                await room.localParticipant.setScreenShareEnabled(false);
+                updateScreenShareButtonState(false);
+            }
+
+            document.getElementById("student-in-breakout-banner").classList.add("hidden");
+            if (isBreakoutSessionOpen) {
+                document.getElementById("breakout-invite-banner").classList.remove("hidden");
+            }
+            updatePrivateChatVisibility();
+            renderParticipantsList();
+
+            syncAllMediaSubscriptions();
+
+            const cmd = new TextEncoder().encode(JSON.stringify({ type: "BREAKOUT_LEFT" }));
+            await room.localParticipant.publishData(cmd, { reliable: true, topic: "breakout" });
+        }
+
+        function updateStudentBreakoutBanner() {
+            const statusText = document.getElementById("student-breakout-status-text");
+            if (!statusText) return;
+            if (mentorInsideMyBox) {
+                statusText.innerHTML = `<i class="fa-solid fa-user-check text-amber-500"></i> Ментор <b>${escapeHtml(mentorInsideMyBox)}</b> зайшов у вашу кімнату. Ви спілкуєтесь 1-на-1.`;
+            } else {
+                statusText.innerHTML = `<i class="fa-solid fa-shield-halved"></i> Ви в окремій кімнаті. Ви ізольовані від усіх, доки ментор не зайде до вас.`;
+            }
+        }
+
+        function handleStudentEnteredBreakout(studentIdentity) {
+            if (!studentIdentity) return;
+            breakoutStudents.add(studentIdentity);
+            renderParticipantsList();
+
+            if (!isLocalMentor) {
+                if (studentIdentity !== currentUsername) {
+                    syncAllMediaSubscriptions();
+                }
+                return;
+            }
+
+            const breakoutView = document.getElementById("mentor-breakout-room");
+            breakoutView.classList.remove("hidden");
+            breakoutView.classList.add("flex");
+
+            removeVideoTrack(studentIdentity, false);
+            removeVideoTrack(studentIdentity, true);
+            ensureBreakoutCard(studentIdentity);
+            syncAllMediaSubscriptions();
+        }
+
+        function handleStudentLeftBreakout(studentIdentity) {
+            if (!studentIdentity) return;
+            breakoutStudents.delete(studentIdentity);
+            renderParticipantsList();
+
+            if (isLocalMentor) {
+                removeBreakoutCard(studentIdentity);
+                if (activeBoxStudent === studentIdentity) {
+                    leaveStudentBox();
+                }
+                checkMentorBreakoutVisibility();
+            }
+
+            syncAllMediaSubscriptions();
+        }
+
+        async function closeBreakoutRooms() {
+            if (!room || !isLocalMentor) return;
+            isBreakoutSessionOpen = false;
+            const cmd = new TextEncoder().encode(JSON.stringify({ type: "BREAKOUT_CLOSE" }));
+            await room.localParticipant.publishData(cmd, { reliable: true, topic: "breakout" });
+
+            breakoutStudents.clear();
+            activeBoxStudent = null;
+            document.getElementById("active-box-banner").classList.add("hidden");
+            document.getElementById("breakout-room-grid").innerHTML = "";
+            document.getElementById("mentor-breakout-room").classList.add("hidden");
+            document.getElementById("mentor-breakout-room").classList.remove("flex");
+
+            document.getElementById("mentor-breakout-close-btn").classList.add("hidden");
+            document.getElementById("mentor-breakout-toggle-btn").classList.remove("hidden");
+
+            updatePrivateChatVisibility();
+            renderParticipantsList();
+            syncAllMediaSubscriptions();
+        }
+
+        async function handleBreakoutClosedForStudent() {
+            isBreakoutSessionOpen = false;
+            isStudentInBreakout = false;
+            mentorInsideMyBox = null;
+            breakoutStudents.clear();
+
+            document.getElementById("breakout-invite-banner").classList.add("hidden");
+            document.getElementById("student-in-breakout-banner").classList.add("hidden");
+
+            if (room && room.localParticipant.isScreenShareEnabled) {
+                await room.localParticipant.setScreenShareEnabled(false);
+                updateScreenShareButtonState(false);
+            }
+
+            updatePrivateChatVisibility();
+            renderParticipantsList();
+            syncAllMediaSubscriptions();
+        }
+
+        function checkMentorBreakoutVisibility() {
+            if (!isLocalMentor) return;
+            if (breakoutStudents.size === 0) {
+                document.getElementById("mentor-breakout-room").classList.add("hidden");
+                document.getElementById("mentor-breakout-room").classList.remove("flex");
+            }
+        }
+
+        // --- КАРТКИ ОКРЕМИХ КІМНАТ ТА ВХІД МЕНТОРА В БОКС (1-НА-1) ---
+
+        function ensureBreakoutCard(identity) {
+            const grid = document.getElementById("breakout-room-grid");
+            if (!grid) return;
+            const cleanId = getCleanId(identity, "breakout-");
+            if (document.getElementById(cleanId)) return;
+
+            const card = document.createElement("div");
+            card.id = cleanId;
+            card.className = "bg-white dark:bg-[#1a222d] rounded-2xl border border-slate-200 dark:border-slate-800 p-4 flex flex-col gap-3 shadow-lg";
+            card.innerHTML = `
+                <div class="flex justify-between items-center">
+                    <span class="text-xs font-bold text-slate-800 dark:text-slate-200 truncate"><i class="fa-solid fa-graduation-cap text-[#f37021] mr-1"></i> ${escapeHtml(identity)}</span>
+                    <span id="${cleanId}-badge" class="text-[10px] px-2 py-0.5 bg-amber-500/10 text-amber-600 dark:text-amber-400 font-semibold rounded-md">Окрема кімната</span>
+                </div>
+                <div id="${cleanId}-video" class="relative bg-black rounded-xl overflow-hidden aspect-video flex items-center justify-center text-slate-400 text-xs">Очікування екрана...</div>
+                <div class="flex gap-2">
+                    <button id="${cleanId}-hd-btn" class="hidden flex-1 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl cursor-pointer">Екран HD</button>
+                    <button id="${cleanId}-enter-btn" class="flex-1 py-2 bg-[#f37021] hover:bg-[#e0631d] text-white text-xs font-semibold rounded-xl cursor-pointer shadow-sm">Зайти в кімнату</button>
+                </div>
+            `;
+            card.querySelector(`#${cleanId}-enter-btn`).onclick = () => enterStudentBox(identity);
+            grid.appendChild(card);
+        }
+
+        function appendBreakoutCard(track, identity, publication) {
+            ensureBreakoutCard(identity);
+            const cleanId = getCleanId(identity, "breakout-");
+            const hdBtn = document.getElementById(cleanId + "-hd-btn");
+            if (hdBtn && publication) {
+                hdBtn.classList.remove("hidden");
+                hdBtn.onclick = () => spotlightStudentScreen(identity, publication.trackSid);
+            }
+            const vContainer = document.getElementById(cleanId + "-video");
+            if (vContainer) {
+                vContainer.innerHTML = "";
+                const el = track.attach();
+                el.className = "w-full h-full object-contain";
+                vContainer.appendChild(el);
+            }
+        }
+
+        function removeBreakoutCard(identity) {
+            const card = document.getElementById(getCleanId(identity, "breakout-"));
+            if (card) card.remove();
+        }
+
+        async function enterStudentBox(identity) {
+            if (!room || !isLocalMentor) return;
+
+            if (activeBoxStudent && activeBoxStudent !== identity) {
+                try {
+                    const prevCmd = new TextEncoder().encode(JSON.stringify({ type: 'LEAVE_BOX', mentor: currentUsername }));
+                    await room.localParticipant.publishData(prevCmd, { reliable: true, topic: 'control', destinationIdentities: [activeBoxStudent] });
+                } catch (e) { }
+            }
+
+            activeBoxStudent = identity;
+            document.getElementById("active-box-banner").classList.remove("hidden");
+            document.getElementById("active-student-name").textContent = identity;
+
+            updateBreakoutCardsButtons();
+            updatePrivateChatVisibility();
+
+            document.getElementById("video-grid").innerHTML = "";
+            for (const pub of room.localParticipant.videoTrackPublications.values()) {
+                if (pub.track) {
+                    appendVideoTrack(pub.track, currentUsername + " (Ви)", pub.source === LK.Track.Source.ScreenShare);
+                }
+            }
+
+            try {
+                const cmd = new TextEncoder().encode(JSON.stringify({ type: 'ENTER_BOX', mentor: currentUsername }));
+                await room.localParticipant.publishData(cmd, { reliable: true, topic: 'control', destinationIdentities: [identity] });
+            } catch (e) { }
+
+            syncAllMediaSubscriptions();
+        }
+
+        async function leaveStudentBox() {
+            if (!room || !isLocalMentor) return;
+
+            if (activeBoxStudent) {
+                try {
+                    const cmd = new TextEncoder().encode(JSON.stringify({ type: 'LEAVE_BOX', mentor: currentUsername }));
+                    await room.localParticipant.publishData(cmd, { reliable: true, topic: 'control', destinationIdentities: [activeBoxStudent] });
+                } catch (e) { }
+            }
+
+            activeBoxStudent = null;
+            document.getElementById("active-box-banner").classList.add("hidden");
+            updateBreakoutCardsButtons();
+            updatePrivateChatVisibility();
+
+            document.getElementById("video-grid").innerHTML = "";
+            for (const pub of room.localParticipant.videoTrackPublications.values()) {
+                if (pub.track) {
+                    appendVideoTrack(pub.track, currentUsername + " (Ви)", pub.source === LK.Track.Source.ScreenShare);
+                }
+            }
+
+            syncAllMediaSubscriptions();
+        }
+
+        function updateBreakoutCardsButtons() {
+            for (const studentId of breakoutStudents) {
+                const cleanId = getCleanId(studentId, "breakout-");
+                const btn = document.getElementById(cleanId + "-enter-btn");
+                const badge = document.getElementById(cleanId + "-badge");
+                if (!btn) continue;
+
+                if (activeBoxStudent === studentId) {
+                    btn.textContent = "Вийти з кімнати";
+                    btn.className = "flex-1 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold rounded-xl cursor-pointer shadow-sm";
+                    btn.onclick = () => leaveStudentBox();
+                    if (badge) {
+                        badge.textContent = "Ви тут (1-на-1)";
+                        badge.className = "text-[10px] px-2 py-0.5 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold rounded-md";
+                    }
+                } else {
+                    btn.textContent = "Зайти в кімнату";
+                    btn.className = "flex-1 py-2 bg-[#f37021] hover:bg-[#e0631d] text-white text-xs font-semibold rounded-xl cursor-pointer shadow-sm";
+                    btn.onclick = () => enterStudentBox(studentId);
+                    if (badge) {
+                        badge.textContent = "Окрема кімната";
+                        badge.className = "text-[10px] px-2 py-0.5 bg-amber-500/10 text-amber-600 dark:text-amber-400 font-semibold rounded-md";
+                    }
+                }
+            }
+        }
+
+        // --- СТАНДАРТНІ ФУНКЦІЇ ВІДЕО, ЧАТУ ТА ІНТЕРФЕЙСУ ---
+
+        function appendVideoTrack(track, identity, isScreenShare = false) {
             const grid = document.getElementById("video-grid");
-            const cleanId = identity.replace(/[^a-zA-Z0-9]/g, "_");
-            const id = "participant-" + cleanId;
+            if (!grid) return;
+            const id = getCleanId(identity, "participant-") + (isScreenShare ? "_screen" : "");
             let container = document.getElementById(id);
 
-            const isMentor = currentUsername.toLowerCase().includes("ментор") || currentUsername.toLowerCase().includes("mentor");
             const isLocal = identity.includes("(Ви)");
-            const isStudent = !isLocal && !identity.toLowerCase().includes("ментор") && !identity.toLowerCase().includes("mentor");
+            const rawIdentity = isLocal ? currentUsername : identity;
+            const isStudent = !isLocal && !isMentorIdentity(identity);
 
             if (!container) {
                 container = document.createElement("div");
                 container.id = id;
-                container.className = "relative bg-black rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 flex items-center justify-center aspect-square sm:aspect-video max-h-[85vh] w-full shadow-xl group";
+                container.setAttribute("data-participant-identity", rawIdentity);
+                container.setAttribute("data-is-screen", isScreenShare ? "true" : "false");
+
+                const hasHand = !isScreenShare && raisedHandsMap.has(rawIdentity);
+
+                container.className = isScreenShare
+                    ? "relative bg-black rounded-2xl overflow-hidden border-2 border-amber-500/70 shadow-2xl col-span-full aspect-video order-first flex items-center justify-center max-h-[85vh] w-full group transition-all duration-200"
+                    : `relative bg-black rounded-2xl overflow-hidden border-2 ${hasHand ? 'border-amber-400' : 'border-slate-300 dark:border-slate-700'} flex items-center justify-center aspect-square sm:aspect-video max-h-[85vh] w-full shadow-xl group transition-all duration-200`;
 
                 const label = document.createElement("div");
                 label.className = "absolute bottom-3 left-3 bg-slate-900/80 dark:bg-slate-950/80 backdrop-blur-md px-3 py-1.5 rounded-xl text-xs font-medium z-10 flex items-center gap-1.5 border border-slate-700 text-slate-100 shadow-lg";
-                label.innerHTML = '<i class="fa-solid fa-user text-[#f37021]"></i> <span>' + identity + '</span>';
+                label.innerHTML = isScreenShare
+                    ? '<i class="fa-solid fa-desktop text-amber-500"></i> <span>' + escapeHtml(identity) + ' (Екран)</span>'
+                    : '<i class="fa-solid fa-user text-[#f37021]"></i> <span>' + escapeHtml(identity) + '</span>';
                 container.appendChild(label);
 
-                if (isMentor && isStudent) {
+                // Бейдж піднятої руки на відеокартці (Google Meet style)
+                if (!isScreenShare) {
+                    const handBadge = document.createElement("div");
+                    handBadge.className = `hand-raised-badge ${hasHand ? '' : 'hidden'} absolute top-3 left-3 bg-amber-500 text-slate-950 px-2.5 py-1 rounded-full text-xs font-bold z-20 flex items-center gap-1.5 shadow-lg`;
+                    handBadge.innerHTML = '<span>✋</span><span>Рука</span>';
+                    container.appendChild(handBadge);
+                }
+
+                const expandBtn = document.createElement("button");
+                expandBtn.type = "button";
+                expandBtn.className = "absolute top-3 right-12 bg-slate-900/80 hover:bg-slate-900 text-white w-8 h-8 rounded-full flex items-center justify-center text-xs shadow-lg transition-all z-20 cursor-pointer active:scale-95";
+                expandBtn.title = "На весь екран";
+                expandBtn.innerHTML = '<i class="fa-solid fa-expand"></i>';
+                expandBtn.onclick = () => toggleTileFullscreen(container);
+                container.appendChild(expandBtn);
+
+                if (isLocalMentor && isStudent && !isScreenShare) {
                     const closeBtn = document.createElement("button");
                     closeBtn.type = "button";
                     closeBtn.className = "absolute top-3 right-3 bg-rose-600/90 hover:bg-rose-600 text-white w-8 h-8 rounded-full flex items-center justify-center text-xs shadow-lg transition-all z-20 cursor-pointer active:scale-95";
-                    closeBtn.title = "Вимкнути з'єднання зі студентом";
+                    closeBtn.title = "Приховати плитку";
                     closeBtn.innerHTML = '<i class="fa-solid fa-xmark"></i>';
-                    closeBtn.onclick = () => disconnectStudentStream(identity, id);
+                    closeBtn.onclick = () => disconnectStudentStream(id);
                     container.appendChild(closeBtn);
                 }
 
                 grid.appendChild(container);
             }
 
+            const oldVideo = container.querySelector("video");
+            if (oldVideo) oldVideo.remove();
+
             const el = track.attach();
-            el.className = "w-full h-full object-contain";
+            el.className = isLocal && !isScreenShare
+                ? "w-full h-full object-contain -scale-x-100"
+                : "w-full h-full object-contain";
             container.appendChild(el);
         }
 
-        function removeVideoTrack(identity) {
-            const container = document.getElementById("participant-" + identity.replace(/[^a-zA-Z0-9]/g, "_"));
+        function removeVideoTrack(identity, isScreenShare = false) {
+            const id = getCleanId(identity, "participant-") + (isScreenShare ? "_screen" : "");
+            const container = document.getElementById(id);
             if (container) container.remove();
         }
 
-        function disconnectStudentStream(identity, containerId) {
+        function toggleTileFullscreen(container) {
+            if (!document.fullscreenElement) {
+                container.requestFullscreen().catch(() => {
+                    container.classList.toggle("col-span-full");
+                    container.classList.toggle("aspect-video");
+                    container.classList.toggle("order-first");
+                });
+            } else {
+                document.exitFullscreen();
+            }
+        }
+
+        function setLayoutMode(mode, gridId = "video-grid") {
+            const grid = document.getElementById(gridId);
+            if (!grid) return;
+            const isBreakout = gridId === "breakout-room-grid";
+            const prefix = isBreakout ? "breakout-" : "layout-";
+            const colSpan = isBreakout ? "" : "lg:col-span-3 ";
+
+            const stdBtn = document.getElementById(prefix + "standard-btn");
+            const cmpBtn = document.getElementById(prefix + "compact-btn");
+            const sptBtn = document.getElementById(prefix + "spotlight-btn");
+            [stdBtn, cmpBtn, sptBtn].forEach(b => {
+                if (b) b.className = "px-2.5 py-1 text-xs font-semibold rounded-lg text-slate-600 dark:text-slate-300 hover:text-slate-900 cursor-pointer transition-all";
+            });
+
+            if (mode === "standard") {
+                grid.className = colSpan + "grid grid-cols-1 md:grid-cols-2 gap-6 auto-rows-max";
+                if (stdBtn) stdBtn.className = "px-2.5 py-1 text-xs font-semibold rounded-lg bg-[#f37021] text-white cursor-pointer transition-all shadow-sm";
+            } else if (mode === "compact") {
+                grid.className = colSpan + "grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3 auto-rows-max";
+                if (cmpBtn) cmpBtn.className = "px-2.5 py-1 text-xs font-semibold rounded-lg bg-[#f37021] text-white cursor-pointer transition-all shadow-sm";
+            } else if (mode === "spotlight") {
+                grid.className = colSpan + "grid grid-cols-1 gap-6 auto-rows-max";
+                if (sptBtn) sptBtn.className = "px-2.5 py-1 text-xs font-semibold rounded-lg bg-[#f37021] text-white cursor-pointer transition-all shadow-sm";
+            }
+        }
+
+        async function toggleScreenShare() {
+            if (!room) return;
+            try {
+                const enabled = room.localParticipant.isScreenShareEnabled;
+                await room.localParticipant.setScreenShareEnabled(!enabled, { audio: true, selfBrowserSurface: 'include' });
+                updateScreenShareButtonState(!enabled);
+            } catch (err) {
+                alert("Не вдалося увімкнути демонстрацію екрана: " + err.message);
+            }
+        }
+
+        function updateScreenShareButtonState(enabled) {
+            const btn = document.getElementById("screen-share-btn"), icon = document.getElementById("screen-share-icon"), text = document.getElementById("screen-share-text");
+            if (enabled) {
+                btn.className = "px-3.5 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold rounded-xl transition-all flex items-center gap-2 cursor-pointer shadow-md";
+                icon.className = "fa-solid fa-stop"; text.textContent = "Зупинити екран";
+            } else {
+                btn.className = "px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl transition-all flex items-center gap-2 cursor-pointer border border-slate-200 dark:border-slate-700 shadow-sm";
+                icon.className = "fa-solid fa-desktop"; text.textContent = "Екран";
+            }
+        }
+
+        function disconnectStudentStream(containerId) {
             const container = document.getElementById(containerId);
             if (container) {
                 container.style.transition = "all 0.3s ease";
@@ -241,13 +2514,22 @@
             const enabled = room.localParticipant.isMicrophoneEnabled;
             await room.localParticipant.setMicrophoneEnabled(!enabled);
             updateAudioButtonState(!enabled);
+            renderParticipantsList();
         }
 
         async function toggleVideo() {
             if (!room) return;
-            const enabled = room.localParticipant.isCameraEnabled;
-            await room.localParticipant.setCameraEnabled(!enabled);
-            updateVideoButtonState(!enabled);
+            previewCamEnabled = !previewCamEnabled;
+            if (rawCameraStream) {
+                rawCameraStream.getVideoTracks().forEach(t => t.enabled = previewCamEnabled);
+            }
+            for (const pub of room.localParticipant.videoTrackPublications.values()) {
+                if (pub.source === LK.Track.Source.Camera && pub.track) {
+                    if (previewCamEnabled) await pub.track.unmute();
+                    else await pub.track.mute();
+                }
+            }
+            updateVideoButtonState(previewCamEnabled);
         }
 
         function updateAudioButtonState(enabled) {
@@ -272,9 +2554,266 @@
             }
         }
 
+        function updateParticipantCount() {
+            if (!room) return;
+            const remoteMap = room.remoteParticipants || room.participants;
+            const count = (remoteMap ? remoteMap.size : 0) + 1;
+            const el = document.getElementById("participant-count");
+            if (el) el.textContent = "Учасників: " + count;
+            const badgeEl = document.getElementById("sidebar-people-count");
+            if (badgeEl) badgeEl.textContent = count;
+            renderParticipantsList();
+        }
+
+        function toggleChat() {
+            const panel = document.getElementById("chat-panel");
+            if (panel.classList.contains("hidden")) {
+                panel.classList.remove("hidden");
+                panel.classList.add("flex");
+                switchSidebarView('chat');
+                document.getElementById('chat-toggle-unread')?.classList.add('hidden');
+            } else {
+                panel.classList.add("hidden");
+                panel.classList.remove("flex");
+            }
+        }
+
+        async function sendTextToChat(text) {
+            if (!text || !room) return;
+            const backendUrl = document.getElementById("backend-url").value.trim();
+            const msg = {
+                sender: currentUsername,
+                text: text,
+                time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            };
+
+            const data = new TextEncoder().encode(JSON.stringify(msg));
+            await room.localParticipant.publishData(data, { reliable: true, topic: 'chat' });
+
+            await fetch(backendUrl + "/api/chat/message", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "ngrok-skip-browser-warning": "true" },
+                body: JSON.stringify({ room: room.name, ...msg })
+            });
+
+            appendChatMessage(msg, true);
+        }
+
+        async function sendChatMessage() {
+            const input = document.getElementById("chat-input");
+            const text = input.value.trim();
+            if (!text || !room) return;
+
+            try {
+                if (activeChatTab === 'private' && getActivePrivatePeer()) {
+                    await sendPrivateMessage(text);
+                } else {
+                    await sendTextToChat(text);
+                }
+                input.value = "";
+            } catch (err) {
+                alert("Не вдалося надіслати повідомлення: " + err.message);
+            }
+        }
+
+        async function uploadAndSendFile(input) {
+            const file = input.files[0];
+            if (!file || !room) return;
+
+            if (file.size > 100 * 1024 * 1024) {
+                alert("Файл занадто великий! Максимальний розмір — 100 МБ.");
+                input.value = "";
+                return;
+            }
+
+            const backendUrl = document.getElementById("backend-url").value.trim();
+            const formData = new FormData();
+            formData.append("file", file);
+
+            try {
+                const res = await fetch(backendUrl + "/api/upload", {
+                    method: "POST",
+                    body: formData,
+                    headers: { "ngrok-skip-browser-warning": "true" }
+                });
+                const result = await res.json();
+                if (!result.success) throw new Error(result.message || "Upload failed");
+
+                const msg = {
+                    sender: currentUsername,
+                    type: 'file',
+                    fileName: result.filename,
+                    fileUrl: result.url,
+                    fileSize: result.size,
+                    time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                };
+
+                const data = new TextEncoder().encode(JSON.stringify(msg));
+                await room.localParticipant.publishData(data, { reliable: true, topic: 'chat' });
+
+                await fetch(backendUrl + "/api/chat/message", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json", "ngrok-skip-browser-warning": "true" },
+                    body: JSON.stringify({ room: room.name, ...msg })
+                });
+
+                appendChatMessage(msg, true);
+            } catch (err) {
+                alert("Не вдалося завантажити файл: " + err.message);
+            } finally {
+                input.value = "";
+            }
+        }
+
+        function appendChatMessage(msg, isLocal) {
+            const list = document.getElementById("chat-messages");
+            if (!list) return;
+
+            const senderName = msg.sender || "Учасник";
+            const isMentor = isMentorIdentity(senderName);
+
+            const item = document.createElement("div");
+            item.className = "flex flex-col gap-1.5 p-2.5 rounded-xl text-xs " +
+                (isMentor
+                    ? "bg-emerald-500/15 text-emerald-900 dark:text-emerald-200 border border-emerald-500/30 font-medium"
+                    : "bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200");
+
+            const header = document.createElement("div");
+            header.className = "flex justify-between items-center font-semibold opacity-75 text-[10px]";
+            header.innerHTML = `<span>${escapeHtml(senderName)}${isLocal ? ' (Ви)' : ''}</span><span>${msg.time || ''}</span>`;
+            item.appendChild(header);
+
+            if (msg.type === 'file') {
+                const sizeMb = (msg.fileSize / (1024 * 1024)).toFixed(1);
+                const fileDiv = document.createElement("div");
+                fileDiv.className = "flex items-center gap-2.5 bg-white/60 dark:bg-slate-900/60 p-2 rounded-lg border border-slate-200/50 dark:border-slate-800/50";
+                const safeName = escapeHtml(msg.fileName).replace(/'/g, "\\'");
+                fileDiv.innerHTML = `
+                    <div class="p-2 bg-[#f37021]/10 text-[#f37021] rounded-lg"><i class="fa-solid fa-file-arrow-down text-base"></i></div>
+                    <div class="flex-1 min-w-0">
+                        <div class="font-semibold truncate">${escapeHtml(msg.fileName)}</div>
+                        <div class="text-[10px] opacity-75">${sizeMb} MB</div>
+                    </div>
+                    <button onclick="downloadFile('${msg.fileUrl}', '${safeName}')" class="px-2.5 py-1.5 bg-[#f37021] hover:bg-[#e0631d] text-white rounded-lg text-[11px] font-semibold transition-all shadow-sm cursor-pointer">Скачати</button>
+                `;
+                item.appendChild(fileDiv);
+            } else {
+                const body = document.createElement("div");
+                body.className = "break-words whitespace-pre-wrap";
+                body.textContent = msg.text;
+                item.appendChild(body);
+            }
+
+            list.appendChild(item);
+            list.scrollTop = list.scrollHeight;
+        }
+
+        function escapeHtml(str) {
+            return (str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+        }
+
+        async function downloadFile(url, fileName) {
+            try {
+                const res = await fetch(url, { headers: { "ngrok-skip-browser-warning": "true" } });
+                if (!res.ok) throw new Error("Network response was not ok");
+                const blob = await res.blob();
+                const blobUrl = window.URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = blobUrl;
+                a.download = fileName || 'download';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                window.URL.revokeObjectURL(blobUrl);
+            } catch (err) {
+                window.open(url, '_blank');
+            }
+        }
+
+        let activeFullscreenHdPub = null;
+
+        document.addEventListener('fullscreenchange', () => {
+            if (!document.fullscreenElement && activeFullscreenHdPub) {
+                if (activeFullscreenHdPub.identity !== activeBoxStudent) {
+                    activeFullscreenHdPub.pub.setVideoQuality(LK.VideoQuality.LOW);
+                }
+                activeFullscreenHdPub = null;
+            }
+        });
+
+        async function spotlightStudentScreen(identity, trackSid) {
+            if (!room) return;
+            const cleanId = getCleanId(identity, "breakout-");
+            const vContainer = document.getElementById(cleanId + "-video");
+            if (!vContainer) return;
+
+            for (const p of room.remoteParticipants.values()) {
+                if (p.identity === identity) {
+                    for (const pub of p.trackPublications.values()) {
+                        if (pub.trackSid === trackSid) {
+                            await pub.setVideoQuality(LK.VideoQuality.HIGH);
+                            activeFullscreenHdPub = { identity, pub };
+
+                            if (!document.fullscreenElement) {
+                                await vContainer.requestFullscreen().catch((err) => {
+                                    console.warn("Fullscreen failed:", err);
+                                });
+                            } else {
+                                await document.exitFullscreen();
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+
         async function disconnectRoom() {
-            if (room) await room.disconnect();
-            window.location.reload();
+            if (room) {
+                try { await room.disconnect(); } catch (e) { }
+                room = null;
+            }
+            if (processedVideoStream) {
+                processedVideoStream.getTracks().forEach(t => t.stop());
+                processedVideoStream = null;
+            }
+
+            isBreakoutSessionOpen = false;
+            breakoutStudents.clear();
+            isStudentInBreakout = false;
+            activeBoxStudent = null;
+            mentorInsideMyBox = null;
+            isBlitzActive = false;
+            studentBlitzSubmitted = false;
+            privateChatsMap.clear();
+            raisedHandsMap.clear();
+            isLocalHandRaised = false;
+            activeChatTab = 'general';
+
+            updateRaiseHandButtonUI();
+            document.getElementById("raised-hands-banner").classList.add("hidden");
+            document.getElementById("call-container").classList.add("hidden");
+            document.getElementById("setup-card").classList.remove("hidden");
+            document.getElementById("video-grid").innerHTML = "";
+            document.getElementById("breakout-room-grid").innerHTML = "";
+            document.getElementById("chat-messages").innerHTML = "";
+            document.getElementById("chat-tabs-bar").classList.add("hidden");
+
+            document.getElementById("mentor-breakout-room").classList.add("hidden");
+            document.getElementById("mentor-breakout-close-btn").classList.add("hidden");
+            document.getElementById("mentor-blitz-btn").classList.add("hidden");
+            document.getElementById("mentor-blitz-stop-btn").classList.add("hidden");
+            document.getElementById("mentor-blitz-modal").classList.add("hidden");
+            document.getElementById("student-blitz-modal").classList.add("hidden");
+            document.getElementById("breakout-invite-banner").classList.add("hidden");
+            document.getElementById("student-in-breakout-banner").classList.add("hidden");
+            document.getElementById("active-box-banner").classList.add("hidden");
+
+            const btn = document.getElementById("connect-btn");
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fa-solid fa-right-to-bracket"></i> <span>Підключитись до дзвінка</span>';
+
+            initPreviewMedia();
         }
     </script>
 </body>
