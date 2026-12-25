@@ -18,7 +18,7 @@ export async function renderLobbyPage(
   let html: string;
   try {
     html = await fs.readFile(
-      path.join(process.cwd(), 'public', 'index.html'),
+      path.join(process.cwd(), 'public', 'lobby.html'),
       'utf8',
     );
   } catch {

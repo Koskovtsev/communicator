@@ -10,7 +10,9 @@ import {
   HttpException,
   HttpStatus,
   Logger,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
 import type { Request } from 'express';
@@ -23,6 +25,11 @@ import { AppService } from './app.service.js';
 export class AppController {
   private readonly logger = new Logger(AppController.name);
   private roomChatHistory: Map<string, any[]> = new Map();
+
+  @Get()
+  root(@Res() res: Response) {
+    return res.redirect(302, '/lti-dev');
+  }
 
   @Get('health')
   getHello(): string {
